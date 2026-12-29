@@ -11,6 +11,7 @@
     "build": "node scripts/build.mjs",
     "typecheck": "tsc -p tsconfig.json && tsc -p tsconfig.sim.json",
     "test": "node --test test/*.test.ts",
+    "balance": "node scripts/balance.ts",
     "check": "npm run typecheck && npm test && npm run build"
   },
   "dependencies": {

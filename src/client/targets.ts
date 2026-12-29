@@ -79,7 +79,7 @@ export class Targets {
   }
 }
 
-function blob(): THREE.Texture {
+export function blob(): THREE.Texture {
   const c = document.createElement('canvas');
   c.width = c.height = 64;
   const g = c.getContext('2d')!, r = g.createRadialGradient(32, 32, 8, 32, 32, 32);

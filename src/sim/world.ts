@@ -1,124 +1,37 @@
-// The whole game state and the one function that advances it. No DOM, no Three.js, no clock:
+// The one function that advances the game. No DOM, no Three.js, no clock:
 // the same code runs in the browser today and on a dedicated server later.
-import { BODY, MOVE, TARGET_HP, TARGET_RESPAWN, TICK, WEAPONS, recoil } from './rules.ts';
+import { BODY, MOVE, TARGET_RESPAWN, TICK, WEAPONS, recoil } from './rules.ts';
 import type { WeaponDef } from './rules.ts';
-import { CELL, cellHeight, raycastMap } from './map.ts';
 import type { GameMap } from './map.ts';
+import { CELL, WALL_HEIGHT, cellHeight, raycastMap } from './map.ts';
+import { hear, think } from './bots.ts';
+import { fell, inOwnZone, runMatch, runUse } from './match.ts';
+import { DEG, IDLE, eyeHeight, random, spreadOf, weaponOf } from './state.ts';
+import type { Command, GameEvent, Player, World, Zone } from './state.ts';
 
-/** One tick of player intent. This is all a client may ever send to a server. */
-export interface Command {
-  /** Strafe, +1 is right. */
-  moveX: number;
-  /** +1 is forward. */
-  moveY: number;
-  yaw: number;
-  pitch: number;
-  jump: boolean;
-  crouch: boolean;
-  walk: boolean;
-  fire: boolean;
-  reload: boolean;
-  /** Weapon slot to switch to, or -1. */
-  slot: number;
-}
-
-export const IDLE: Command = {
-  moveX: 0, moveY: 0, yaw: 0, pitch: 0, jump: false, crouch: false, walk: false, fire: false, reload: false, slot: -1,
-};
-
-/** Plain data only, so state can be copied, sent and replayed. */
-export interface Player {
-  id: number;
-  kind: 'human' | 'target';
-  x: number; y: number; z: number;
-  vx: number; vy: number; vz: number;
-  yaw: number; pitch: number;
-  grounded: boolean;
-  /** 0 standing, 1 fully crouched. */
-  crouch: number;
-  hp: number; maxHp: number; alive: boolean; respawnIn: number;
-  slot: number;
-  ammo: number[];
-  cooldown: number;
-  /** Seconds left; 0 means not reloading. */
-  reloading: number;
-  equipping: number;
-  /** Position along the recoil curve, in shots. */
-  heat: number;
-  sinceShot: number;
-  jumpBuffer: number;
-  jumpHeld: boolean;
-  fireHeld: boolean;
-  stride: number;
-  rng: number;
-}
-
-export interface World { tick: number; map: GameMap; players: Player[] }
-
-export type Zone = 'head' | 'body';
-export type GameEvent =
-  | { type: 'shot'; by: number; slot: number; dx: number; dy: number; dz: number; x: number; y: number; z: number;
-      surface: { nx: number; ny: number; nz: number } | null }
-  | { type: 'hit'; by: number; target: number; zone: Zone; damage: number; killed: boolean; x: number; y: number; z: number }
-  | { type: 'reload' | 'reloaded' | 'dry' | 'jump' | 'step' | 'respawn'; by: number }
-  | { type: 'land'; by: number; speed: number }
-  | { type: 'equip'; by: number; slot: number };
-
-const DEG = Math.PI / 180;
-
-function makePlayer(id: number, kind: Player['kind'], x: number, z: number): Player {
-  return {
-    id, kind, x, y: 0, z, vx: 0, vy: 0, vz: 0, yaw: 0, pitch: 0, grounded: true, crouch: 0,
-    hp: TARGET_HP, maxHp: TARGET_HP, alive: true, respawnIn: 0, slot: 0, ammo: WEAPONS.map((w) => w.mag),
-    cooldown: 0, reloading: 0, equipping: 0, heat: 0, sinceShot: 9, jumpBuffer: 0, jumpHeld: false, fireHeld: false,
-    stride: 0, rng: (0x9e3779b9 * (id + 1)) >>> 0,
-  };
-}
-
-export function createWorld(map: GameMap): World {
-  const players = [makePlayer(0, 'human', map.spawn.x, map.spawn.z)];
-  map.targets.forEach((s, i) => players.push(makePlayer(i + 1, 'target', s.x, s.z)));
-  return { tick: 0, map, players };
-}
-
-export const eyeHeight = (p: Player): number => BODY.eyeStand + (BODY.eyeCrouch - BODY.eyeStand) * p.crouch;
-export const weaponOf = (p: Player): WeaponDef => WEAPONS[p.slot];
-
-/** Current cone half-angle in degrees. The crosshair draws exactly this. */
-export function spreadOf(p: Player): number {
-  const s = weaponOf(p).spread;
-  let deg = s.base + s.perShot * Math.min(p.heat, s.maxShots);
-  // The first quarter of run speed is free, so a counter-strafe is accurate as soon as it bites.
-  const pace = Math.hypot(p.vx, p.vz) / MOVE.runSpeed;
-  deg += s.move * Math.min(1, Math.max(0, (pace - 0.25) / 0.75));
-  if (!p.grounded) deg += s.air;
-  else deg *= 1 + (s.crouchScale - 1) * p.crouch;
-  return deg;
-}
-
-function random(p: Player): number { // mulberry32
-  p.rng = (p.rng + 0x6d2b79f5) >>> 0;
-  let t = p.rng;
-  t = Math.imul(t ^ (t >>> 15), t | 1);
-  t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
-  return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-}
+export * from './state.ts';
 
 /** Advance the world by one tick. Humans without a command stand still. */
 export function step(world: World, commands: ReadonlyMap<number, Command>): GameEvent[] {
   const events: GameEvent[] = [];
   for (const p of world.players) {
     if (!p.alive) {
+      if (world.match) continue; // back next round
       p.respawnIn -= TICK;
       if (p.respawnIn <= 0) { p.alive = true; p.hp = p.maxHp; events.push({ type: 'respawn', by: p.id }); }
       continue;
     }
-    const cmd = p.kind === 'target' ? targetCommand(world, p) : sanitize(commands.get(p.id) ?? { ...IDLE, yaw: p.yaw, pitch: p.pitch });
+    const cmd = p.kind === 'target' ? targetCommand(world, p) : p.kind === 'bot' ? think(world, p)
+      : sanitize(commands.get(p.id) ?? { ...IDLE, yaw: p.yaw, pitch: p.pitch });
+    if (world.match?.phase === 'prep') cmd.fire = cmd.use = false;
+    if (p.using > 0) { cmd.moveX = cmd.moveY = 0; cmd.jump = cmd.fire = cmd.reload = false; cmd.slot = -1; }
     p.yaw = cmd.yaw;
     p.pitch = cmd.pitch;
     move(world, p, cmd, events);
-    if (p.kind === 'human') useWeapon(world, p, cmd, events);
+    if (p.kind !== 'target') useWeapon(world, p, cmd, events);
+    if (world.match) runUse(world, p, cmd.use, events);
   }
+  if (world.match) { hear(world, events); runMatch(world, events); }
   world.tick++;
   return events;
 }
@@ -181,7 +94,7 @@ function move(world: World, p: Player, cmd: Command, events: GameEvent[]): void 
 
   p.x += p.vx * TICK; p.z += p.vz * TICK;
   separate(world, p);
-  collide(world.map, p);
+  collide(world, p);
 
   const falling = p.vy;
   if (!p.grounded) {
@@ -210,7 +123,7 @@ function approach(v: number, to: number, by: number): number {
 function separate(world: World, p: Player): void {
   const min = BODY.radius * 2;
   for (const o of world.players) {
-    if (o === p || !o.alive || Math.abs(o.y - p.y) > 1.6) continue;
+    if (o === p || !o.alive || (p.team >= 0 && o.team === p.team) || Math.abs(o.y - p.y) > 1.6) continue;
     const dx = p.x - o.x, dz = p.z - o.z, d = Math.hypot(dx, dz);
     if (d >= min || d === 0) continue;
     p.x += (dx / d) * (min - d); p.z += (dz / d) * (min - d);
@@ -218,13 +131,14 @@ function separate(world: World, p: Player): void {
 }
 
 /** Push the player's circle out of every cell too tall to step onto, deepest overlap first. */
-function collide(map: GameMap, p: Player): void {
-  const r = BODY.radius;
+function collide(world: World, p: Player): void {
+  const r = BODY.radius, fenced = world.match?.phase === 'prep';
   for (let pass = 0; pass < 4; pass++) {
     let depth = 1e-9, nx = 0, nz = 0;
     for (let cz = Math.floor((p.z - r) / CELL); cz <= Math.floor((p.z + r) / CELL); cz++) {
       for (let cx = Math.floor((p.x - r) / CELL); cx <= Math.floor((p.x + r) / CELL); cx++) {
-        if (cellHeight(map, cx, cz) <= p.y + MOVE.stepUp) continue;
+        const height = fenced && !inOwnZone(world, p, cx, cz) ? WALL_HEIGHT : cellHeight(world.map, cx, cz);
+        if (height <= p.y + MOVE.stepUp) continue;
         const x0 = cx * CELL, z0 = cz * CELL;
         const qx = Math.min(x0 + CELL, Math.max(x0, p.x)), qz = Math.min(z0 + CELL, Math.max(z0, p.z));
         const dx = p.x - qx, dz = p.z - qz, d = Math.hypot(dx, dz);
@@ -310,7 +224,8 @@ function shoot(world: World, p: Player, w: WeaponDef, events: GameEvent[]): void
   let best = wall ? wall.t : w.range;
   let victim: Player | null = null, zone: Zone = 'body';
   for (const o of world.players) {
-    if (o === p || !o.alive) continue;
+    // Bullets pass through teammates, so there is no friendly fire and no blocking.
+    if (o === p || !o.alive || (p.team >= 0 && o.team === p.team)) continue;
     const head = o.y + eyeHeight(o) + BODY.headAboveEye;
     const th = raySphere(ox - o.x, oy - head, oz - o.z, dx, dy, dz, BODY.headRadius);
     const tb = rayCapsule(ox - o.x, oy, oz - o.z, dx, dy, dz, BODY.bodyRadius, o.y, head - BODY.headRadius);
@@ -326,7 +241,7 @@ function shoot(world: World, p: Player, w: WeaponDef, events: GameEvent[]): void
   const damage = w.damage * (zone === 'head' ? w.headMult : 1);
   victim.hp = Math.max(0, victim.hp - damage);
   const killed = victim.hp === 0;
-  if (killed) { victim.alive = false; victim.respawnIn = TARGET_RESPAWN; }
+  if (killed) { victim.alive = false; victim.respawnIn = TARGET_RESPAWN; p.kills++; fell(world, victim, events); }
   events.push({ type: 'hit', by: p.id, target: victim.id, zone, damage, killed, x, y, z });
 }
 

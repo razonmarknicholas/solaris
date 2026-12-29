@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <title>Solaris</title>
-<meta name="claude:search" content="Solaris, a first-person tactical shooter prototype that runs in the browser. Move, counter-strafe and shoot practice targets with a rifle and a pistol in a sunlit block-out range under an eclipse. Works with mouse and keyboard or touch. Also: FPS game, aim trainer, shooting range.">
+<meta name="claude:search" content="Solaris, a first-person tactical shooter prototype that runs in the browser. Play five-a-side rounds with and against bots, planting or defusing a flare at two sites, or warm up on a practice range, under an eclipse. Works with mouse and keyboard or touch. Also: FPS game, bomb defusal, search and destroy, aim trainer.">
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
 <style>
 /*FONTS*/
@@ -36,6 +36,41 @@ body:not(.playing) #hud{display:none}
 #stats dt{font-size:13px;opacity:.85}
 #stats dd{margin:0;font-weight:600;font-size:24px;line-height:1.1}
 #fps{position:absolute;right:16px;top:16px;font-size:14px}
+.match #stats,body:not(.match) :is(#top,#map,#life,#tip,#bar,#scores){display:none}
+.dead :is(#cross,#arms,#life,#bar){display:none}
+#map{position:absolute;left:16px;top:16px;width:clamp(120px,15vw,190px);background:#14282ec7;padding:6px}
+#top{position:absolute;left:50%;top:16px;translate:-50%;display:grid;grid-template-columns:86px 116px 86px;text-align:center;line-height:1.1;background:#14282ec7}
+#top>div{padding:7px 6px}
+#top b{display:block;font-size:30px;font-weight:600}
+#top small{display:block;font-size:13px;white-space:nowrap}
+#top>:first-child{box-shadow:inset 0 -4px #1fa3a5}#top>:last-child{box-shadow:inset 0 -4px var(--hot)}
+#clock.hot{color:#ff9b7d}
+#top #clock.hot{font-size:24px;line-height:30px}
+#life{position:absolute;left:16px;bottom:16px;background:#14282ec7;padding:8px 14px;line-height:1}
+#life b{display:block;font-size:44px;font-weight:600}
+#tip{position:absolute;left:50%;top:72%;translate:-50%;background:#14282ec7;padding:6px 14px;white-space:nowrap}
+#tip:empty{display:none}
+#bar{position:absolute;left:50%;top:calc(72% + 46px);translate:-50%;width:240px;height:8px;background:#14282ec7;visibility:hidden}
+#bar.on{visibility:visible}
+#fill{height:100%;background:var(--hot);transform-origin:left}
+#feed{position:absolute;right:16px;top:58px;display:grid;justify-items:end;gap:4px;font-size:15px}
+#feed div{background:#14282ec7;padding:3px 10px}
+.ours{color:#6fe0dc}.theirs{color:#ffab93}
+#banner{position:absolute;left:0;right:0;top:21%;text-align:center;opacity:0;padding:10px;background:linear-gradient(90deg,#14282e00,#14282ed9 35% 65%,#14282e00)}
+#b-title{font-size:44px;font-weight:600;line-height:1.05}
+.good #b-title{color:#6fe0dc}.bad #b-title{color:#ffab93}
+#banner.show{animation:rise 2.6s}
+#hurt{position:absolute;inset:0;opacity:0;box-shadow:inset 0 0 110px #d2321299}
+#hurt::after{content:"";position:absolute;left:50%;top:50%;width:260px;height:260px;margin:-130px;border-radius:50%;border:7px solid transparent;border-top-color:#ff4a24;rotate:var(--a)}
+#hurt.hit{animation:fade .7s}
+@keyframes fade{0%{opacity:1}100%{opacity:0}}
+#scores{position:absolute;left:50%;top:50%;translate:-50% -50%;display:none;background:#14282ef0;padding:14px 20px;z-index:1}
+#scores.on{display:block}
+#scores table{border-collapse:collapse;font-size:16px}
+#scores :is(th,td){padding:3px 12px;text-align:right;font-weight:500}
+#scores th{text-align:left;min-width:150px}
+#scores tbody+tbody tr:first-child>*{border-top:2px solid #f7efe055}
+#scores .down{opacity:.5}
 #fps:empty{display:none}
 #arms{position:absolute;right:16px;bottom:16px;min-width:150px;text-align:right;line-height:1}
 #gun{font-size:16px}
@@ -49,13 +84,17 @@ body:not(.playing) #hud{display:none}
 h1{margin:0;font-size:clamp(44px,9vh,76px);line-height:.95;font-weight:600;letter-spacing:-.02em}
 #panel>p{margin:6px 0 20px;max-width:34ch}
 button,input{font:inherit;color:inherit}
-#play{width:100%;min-height:54px;border:0;background:var(--hot);color:#1d0d07;font-weight:600;font-size:20px;cursor:pointer}
-#play:hover{background:#ff7b57}
+#go{display:grid;gap:8px;margin-bottom:10px}
+#go button{min-height:50px;border:0;background:#f7efe024;font-weight:600;font-size:18px;cursor:pointer}
+#go button:hover{background:#f7efe03d}
+#resume{display:none}.paused #resume{display:block}
+#go #resume,body:not(.paused) #go #play{background:var(--hot);color:#1d0d07}
+#go #resume:hover,body:not(.paused) #go #play:hover{background:#ff7b57}
 :focus-visible{outline:2px solid var(--bone);outline-offset:3px}
 .row{display:grid;grid-template-columns:96px 1fr 48px;align-items:center;gap:12px;min-height:44px}
 .row output{text-align:right;font-variant-numeric:tabular-nums}
 input[type=range]{width:100%;height:32px;margin:0;accent-color:var(--hot);cursor:pointer}
-fieldset{border:0;margin:4px 0 14px;padding:0;display:grid;grid-template-columns:96px repeat(3,1fr);align-items:center}
+fieldset{border:0;margin:0 0 8px;padding:0;display:grid;grid-template-columns:96px repeat(3,1fr);align-items:center}
 legend{display:contents}
 fieldset label{position:relative;text-align:center;line-height:40px;background:#ffffff17;cursor:pointer}
 fieldset input{position:absolute;opacity:0;inset:0;margin:0}
@@ -67,15 +106,15 @@ fieldset label:has(:focus-visible){outline:2px solid var(--bone);outline-offset:
 #keys dd{margin:0;font-weight:600;white-space:nowrap}
 #hint{display:none;margin:0;font-size:15px}
 .touch #keys{display:none}.touch #hint{display:block}
-#reset{margin-top:14px;padding:0;min-height:44px;background:none;border:0;text-decoration:underline;text-underline-offset:4px;cursor:pointer;font-size:15px}
 #pad{display:none}
 .playing.touch #pad{display:block}
 #pad button{position:fixed;border-radius:50%;width:58px;height:58px;padding:0;border:2px solid #fff9;background:#14282e59;font-size:13px;font-weight:600;touch-action:none}
 #pad button:active,#pad button.on{background:#fffd;color:var(--ink)}
 #pad #t-fire{right:96px;bottom:92px;width:84px;height:84px;font-size:17px;background:#ff623899;border-color:#fff}
 #t-jump{right:24px;bottom:150px}#t-crouch{right:24px;bottom:78px}#t-reload{right:196px;bottom:84px}#t-swap{right:186px;bottom:158px}
+#pad #t-use{display:none;right:104px;bottom:190px;width:66px;height:66px;background:var(--bone);color:var(--ink)}.match #pad #t-use.can{display:block}
 #pad #t-pause{right:12px;top:12px;width:48px;height:48px}
-.touch #fps{right:72px}.touch #arms{right:auto;left:50%;translate:-50%;bottom:10px;text-align:center}.touch #ammo{font-size:32px}.touch #note{right:50%;translate:50%}
+.touch #fps{right:72px}.touch #feed{right:72px;top:52px}.touch #life{left:16px;bottom:10px}.touch #life b{font-size:28px}.touch #tip{top:62%}.touch #bar{top:calc(62% + 42px)}.touch #arms{right:auto;left:50%;translate:-50%;bottom:10px;text-align:center}.touch #ammo{font-size:32px}.touch #note{right:50%;translate:50%}
 #stick{position:fixed;left:96px;top:calc(100% - 110px);width:112px;height:112px;margin:-56px;border-radius:50%;border:2px solid #fff7;opacity:.6;pointer-events:none}
 #stick.on{opacity:1}
 #knob{position:absolute;inset:32px;border-radius:50%;background:#fffb}
@@ -94,31 +133,39 @@ fieldset label:has(:focus-visible){outline:2px solid var(--bone);outline-offset:
     <button id="t-crouch" data-act="crouch">Crouch</button>
     <button id="t-reload" data-act="reload">Reload</button>
     <button id="t-swap" data-act="swap">Swap</button>
+    <button id="t-use" data-act="use">Use</button>
     <button id="t-pause" data-act="pause" aria-label="Pause">II</button>
   </div>
 </div>
 <div id="hud">
   <div id="cross"><i></i><i></i><i></i><i></i></div><div id="marker"></div><div id="kill"></div>
   <dl id="stats"><div><dt>Kills</dt><dd id="s-kills">0</dd></div><div><dt>Accuracy</dt><dd id="s-acc">–</dd></div><div><dt>Headshots</dt><dd id="s-head">–</dd></div></dl>
-  <div id="fps"></div>
+  <div id="hurt"></div>
+  <canvas id="map"></canvas>
+  <div id="top"><div><b id="us">0</b><small id="us-left"></small></div><div><b id="clock"></b><small id="side"></small></div><div><b id="them">0</b><small id="them-left"></small></div></div>
+  <div id="fps"></div><div id="feed"></div>
+  <div id="banner"><div id="b-title"></div><div id="b-line"></div></div>
+  <div id="tip"></div><div id="bar"><div id="fill"></div></div>
+  <div id="life">Health<b id="hp"></b></div><div id="scores"></div>
   <div id="arms"><div id="note"></div><div id="gun"></div><span id="ammo"></span> <span id="mag"></span></div>
 </div>
 <div id="turn">Turn your phone sideways to play</div>
 <main id="menu"><div id="panel">
   <h1>Solaris</h1>
-  <p>Practice range. Stop before you shoot, and pull down as the rifle climbs.</p>
-  <button id="play">Play</button>
+  <p id="line"></p>
+  <div id="go"><button id="resume">Resume</button><button id="play">New 5v5 match with bots</button><button id="range">Practice range</button></div>
   <div class="row"><label for="sens">Sensitivity</label><input id="sens" type="range" min="0.1" max="4" step="0.05"><output id="sens-out"></output></div>
   <div class="row"><label for="vol">Volume</label><input id="vol" type="range" min="0" max="1" step="0.05"><output id="vol-out"></output></div>
+  <fieldset><legend><span>Bots</span></legend><label><input type="radio" name="skill" value="0">Easy</label><label><input type="radio" name="skill" value="1">Normal</label><label><input type="radio" name="skill" value="2">Hard</label></fieldset>
   <fieldset><legend><span>Graphics</span></legend><label><input type="radio" name="quality" value="low">Low</label><label><input type="radio" name="quality" value="medium">Medium</label><label><input type="radio" name="quality" value="high">High</label></fieldset>
   <dl id="keys">
     <div><dt>Move</dt><dd>W A S D</dd></div><div><dt>Shoot</dt><dd>Left click</dd></div>
     <div><dt>Walk</dt><dd>Shift</dd></div><div><dt>Reload</dt><dd>R</dd></div>
     <div><dt>Crouch</dt><dd>C</dd></div><div><dt>Weapons</dt><dd>1, 2, wheel</dd></div>
     <div><dt>Jump</dt><dd>Space</dd></div><div><dt>Menu</dt><dd>Esc</dd></div>
+    <div><dt>Plant, defuse</dt><dd>Hold F</dd></div><div><dt>Scores</dt><dd>Tab</dd></div>
   </dl>
   <p id="hint">Left thumb moves, right thumb aims. You can keep aiming while holding Fire.</p>
-  <button id="reset">Reset stats and bullet holes</button>
 </div></main>
 <script type="module">/*GAME*/</script>
 </body>

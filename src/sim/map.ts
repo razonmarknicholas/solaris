@@ -4,39 +4,54 @@
 export const CELL = 2;
 export const WALL_HEIGHT = 4;
 
-/** '.' floor, 'h' waist-high block, '1' crate, '2' double crate, '#' wall,
- *  'S' spawn, 'D' standing target, 'M' strafing target. */
-const HEIGHT: Record<string, number> = { '.': 0, S: 0, D: 0, M: 0, h: 0.5, '1': 1, '2': 2, '#': WALL_HEIGHT };
+/** '.' floor, 'h' waist-high block, '1' crate, '2' double crate, '#' wall.
+ *  Range: 'S' spawn, 'D' standing target, 'M' strafing target.
+ *  Match: 'A' 'B' bomb sites, 't' 'c' attack and defence start zones, 'T' 'C' their spawn points. */
+const HEIGHT: Record<string, number> = {
+  '.': 0, S: 0, D: 0, M: 0, A: 0, B: 0, t: 0, T: 0, c: 0, C: 0, h: 0.5, '1': 1, '2': 2, '#': WALL_HEIGHT,
+};
 
 export interface Spot { x: number; z: number; moving: boolean }
 export interface GameMap {
   name: string;
   width: number;
   depth: number;
+  /** One letter per cell, row by row. */
+  cells: string;
   heights: readonly number[];
   spawn: { x: number; z: number };
   targets: readonly Spot[];
+  attackSpawns: readonly Spot[];
+  defendSpawns: readonly Spot[];
+  /** Cells that bots pass through on the way to each site. The last one is the connector from the middle. */
+  lanes: { A: readonly number[]; B: readonly number[] };
 }
 
-export function parseMap(name: string, rows: readonly string[]): GameMap {
+export function parseMap(name: string, rows: readonly string[], lanes: { A: [number, number][]; B: [number, number][] } = { A: [], B: [] }): GameMap {
   const width = rows[0].length;
   const heights: number[] = [];
-  const targets: Spot[] = [];
-  let spawn: { x: number; z: number } | null = null;
+  const spots: Record<string, Spot[]> = { S: [], D: [], M: [], T: [], C: [] };
   rows.forEach((row, cz) => {
     if (row.length !== width) throw new Error(`${name}: row ${cz} has ${row.length} cells, expected ${width}`);
     [...row].forEach((ch, cx) => {
       const h = HEIGHT[ch];
       if (h === undefined) throw new Error(`${name}: unknown cell '${ch}' at ${cx},${cz}`);
       heights.push(h);
-      const x = (cx + 0.5) * CELL, z = (cz + 0.5) * CELL;
-      if (ch === 'S') spawn = { x, z };
-      if (ch === 'D' || ch === 'M') targets.push({ x, z, moving: ch === 'M' });
+      spots[ch]?.push({ x: (cx + 0.5) * CELL, z: (cz + 0.5) * CELL, moving: ch === 'M' });
     });
   });
+  const spawn = spots.S[0] ?? spots.T[0];
   if (!spawn) throw new Error(`${name}: no spawn`);
-  return { name, width, depth: rows.length, heights, spawn, targets };
+  const index = (list: [number, number][]) => list.map(([cx, cz]) => cz * width + cx);
+  return {
+    name, width, depth: rows.length, cells: rows.join(''), heights, spawn: { x: spawn.x, z: spawn.z },
+    targets: [...spots.D, ...spots.M], attackSpawns: spots.T, defendSpawns: spots.C,
+    lanes: { A: index(lanes.A), B: index(lanes.B) },
+  };
 }
+
+export const cellAt = (map: GameMap, x: number, z: number): number => Math.floor(z / CELL) * map.width + Math.floor(x / CELL);
+export const letterAt = (map: GameMap, x: number, z: number): string => map.cells[cellAt(map, x, z)] ?? '#';
 
 export function cellHeight(map: GameMap, cx: number, cz: number): number {
   if (cx < 0 || cz < 0 || cx >= map.width || cz >= map.depth) return WALL_HEIGHT;
@@ -93,3 +108,35 @@ export const RANGE = parseMap('Aphelion range', [
   '#....D.............D...#',
   '########################',
 ]);
+
+/** First match map. Defence starts north, attack starts south, A is west and B is east. */
+export const APHELION = parseMap('Aphelion', [
+  '################################',
+  '###########ccccCccccc###########',
+  '###########cCcCccCcCc###########',
+  '########...cccccccccc...########',
+  '#..........###....###..........#',
+  '#..2AAAA..####....####..BB2BB..#',
+  '#..AA1AA..####....####..BBBBB..#',
+  '#..AAAAA..####....####..BBBB1..#',
+  '#..AAAAA..####....####..1BBBB..#',
+  '#......h..###......###.........#',
+  '#.........###.####.###.........#',
+  '##....##..###......###..##....##',
+  '##....##...........###..##....##',
+  '##....##.......21..###..##....##',
+  '##....#######...........##....##',
+  '##....#######...........##....##',
+  '##...1#######h.....#######....##',
+  '##....#########..#########1...##',
+  '##....#######......#######....##',
+  '##....########....########....##',
+  '##.........###....###.........##',
+  '##.........###....###.........##',
+  '##.........###....###.........##',
+  '#########tttttttttttttt#########',
+  '#########ttttttTttttttt#########',
+  '#########tttTtTttTtTttt#########',
+  '#########tttttttttttttt#########',
+  '################################',
+], { A: [[3, 14], [10, 12]], B: [[28, 14], [21, 14]] });

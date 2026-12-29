@@ -8,7 +8,7 @@ export const SUN = new THREE.Vector3(-0.42, 0.33, -0.82).normalize();
 const SUN_LIGHT = [1.05, 0.8, 0.56], SKY_LIGHT = [0.5, 0.6, 0.66], BOUNCE = [0.17, 0.13, 0.1];
 
 type RGB = readonly [number, number, number];
-const FLOOR: RGB = [0.8, 0.76, 0.69], WALL: RGB = [0.86, 0.83, 0.77], CRATE: RGB = [0.88, 0.5, 0.36], LOW: RGB = [0.36, 0.6, 0.6];
+const FLOOR: RGB = [0.8, 0.76, 0.69], WALL: RGB = [0.86, 0.83, 0.77], CRATE: RGB = [0.88, 0.5, 0.36], LOW: RGB = [0.36, 0.6, 0.6], SITE: RGB = [0.9, 0.62, 0.42];
 const colourOf = (h: number): RGB => (h === 0 ? FLOOR : h >= 4 ? WALL : h >= 1 ? CRATE : LOW);
 
 export function buildMapMesh(map: GameMap): THREE.Mesh {
@@ -59,7 +59,7 @@ export function buildMapMesh(map: GameMap): THREE.Mesh {
 
   for (let cz = 0; cz < map.depth; cz++) for (let cx = 0; cx < map.width; cx++) {
     const h = cellHeight(map, cx, cz), x = cx * CELL, z = cz * CELL, c = colourOf(h);
-    face([x, h, z], [CELL, 0, 0], [0, 0, CELL], [0, 1, 0], h === 0 ? 0.25 : 0.5, c);
+    face([x, h, z], [CELL, 0, 0], [0, 0, CELL], [0, 1, 0], h === 0 ? 0.25 : 0.5, /[AB]/.test(map.cells[cz * map.width + cx]) ? SITE : c);
     if (h === 0) continue;
     const side = (dx: number, dz: number, o: number[], e1: number[]) => {
       const low = cx + dx < 0 || cz + dz < 0 || cx + dx >= map.width || cz + dz >= map.depth ? h : cellHeight(map, cx + dx, cz + dz);
@@ -108,6 +108,42 @@ function gridTexture(): THREE.Texture {
   t.colorSpace = THREE.SRGBColorSpace;
   t.anisotropy = 4;
   return t;
+}
+
+/** Big painted letters on the bomb sites, and the fences that stand during prep. */
+export function buildMarkings(map: GameMap): { letters: THREE.Group; fences: THREE.Mesh } {
+  const letters = new THREE.Group();
+  for (const s of ['A', 'B']) {
+    const cells = [...map.cells].flatMap((c, i) => (c === s ? [i] : []));
+    if (!cells.length) continue;
+    const c = document.createElement('canvas');
+    c.width = c.height = 128;
+    const g = c.getContext('2d')!;
+    g.font = '600 120px Saira, sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillStyle = '#fff6e6';
+    g.fillText(s, 64, 70);
+    const paint = new THREE.MeshBasicMaterial({ map: new THREE.CanvasTexture(c), transparent: true, opacity: 0.85, depthWrite: false });
+    const m = new THREE.Mesh(new THREE.PlaneGeometry(3.6, 3.6).rotateX(-Math.PI / 2), paint);
+    const mean = (f: (i: number) => number) => (cells.reduce((a, i) => a + f(i), 0) / cells.length + 0.5) * CELL;
+    m.position.set(mean((i) => i % map.width), 0.02, mean((i) => Math.floor(i / map.width)));
+    letters.add(m);
+  }
+  const pos: number[] = [], zone = (cx: number, cz: number) => /[tc]/i.test(map.cells[cz * map.width + cx] ?? '#');
+  const wall = (x0: number, z0: number, x1: number, z1: number) => {
+    const h = 2.6;
+    pos.push(x0, 0, z0, x1, 0, z1, x1, h, z1, x0, 0, z0, x1, h, z1, x0, h, z0);
+  };
+  for (let cz = 1; cz < map.depth - 1; cz++) for (let cx = 1; cx < map.width - 1; cx++) {
+    if (!zone(cx, cz)) continue;
+    const x = cx * CELL, z = cz * CELL, open = (a: number, b: number) => !zone(a, b) && cellHeight(map, a, b) < 4;
+    if (open(cx - 1, cz)) wall(x, z, x, z + CELL);
+    if (open(cx + 1, cz)) wall(x + CELL, z, x + CELL, z + CELL);
+    if (open(cx, cz - 1)) wall(x, z, x + CELL, z);
+    if (open(cx, cz + 1)) wall(x, z + CELL, x + CELL, z + CELL);
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  const fences = new THREE.Mesh(g, new THREE.MeshBasicMaterial({ color: '#ff8a5c', transparent: true, opacity: 0.34, side: THREE.DoubleSide, depthWrite: false }));
+  return { letters, fences };
 }
 
 /** Sky gradient with the eclipse that gives the game its name. */

@@ -4,6 +4,8 @@ export class Sound {
   private out!: GainNode;
   private noise!: AudioBuffer;
   private level = 0.7;
+  /** Where new sounds are routed; swapped briefly by `from`. */
+  private bus!: AudioNode;
 
   /** Must first be called from a click or tap. */
   start(): void {
@@ -16,12 +18,28 @@ export class Sound {
       this.noise = c.createBuffer(1, c.sampleRate, c.sampleRate);
       const d = this.noise.getChannelData(0);
       for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1;
+      this.bus = this.out;
       this.setVolume(this.level);
     }
     void this.ctx.resume();
   }
 
   setVolume(v: number): void { this.level = v; if (this.ctx) this.out.gain.value = v * v; }
+
+  /** Play whatever `make` plays as heard from a distance, off to one side (pan -1..1), dulled behind walls. */
+  from(distance: number, pan: number, muffled: boolean, make: () => void): void {
+    const c = this.ctx;
+    if (!c || distance > 60) return;
+    const g = c.createGain(), p = c.createStereoPanner(), f = c.createBiquadFilter();
+    g.gain.value = 1 / (1 + (distance / 9) ** 1.5);
+    p.pan.value = Math.max(-0.85, Math.min(0.85, pan));
+    f.type = 'lowpass'; f.frequency.value = muffled ? 900 : 16000;
+    g.connect(f).connect(p).connect(this.out);
+    this.bus = g;
+    make();
+    this.bus = this.out;
+    setTimeout(() => p.disconnect(), 1800);
+  }
 
   private hiss(type: BiquadFilterType, from: number, to: number, len: number, gain: number, delay = 0, q = 0.8): void {
     const c = this.ctx;
@@ -31,7 +49,7 @@ export class Sound {
     f.type = type; f.Q.value = q;
     f.frequency.setValueAtTime(from, t); f.frequency.exponentialRampToValueAtTime(to, t + len);
     g.gain.setValueAtTime(gain, t); g.gain.exponentialRampToValueAtTime(0.0005, t + len);
-    src.connect(f).connect(g).connect(this.out);
+    src.connect(f).connect(g).connect(this.bus);
     src.start(t, Math.random() * 0.5, len);
   }
 
@@ -42,7 +60,7 @@ export class Sound {
     o.type = type;
     o.frequency.setValueAtTime(from, t); o.frequency.exponentialRampToValueAtTime(to, t + len);
     g.gain.setValueAtTime(gain, t); g.gain.exponentialRampToValueAtTime(0.0005, t + len);
-    o.connect(g).connect(this.out);
+    o.connect(g).connect(this.bus);
     o.start(t); o.stop(t + len);
   }
 
@@ -71,6 +89,12 @@ export class Sound {
     this.tone('triangle', root * 1.5, root * 1.5, 0.42, 0.24, 0.1);
   }
 
+  beep(): void { this.tone('sine', 1320, 1300, 0.09, 0.5); this.tone('sine', 2640, 2600, 0.05, 0.12); }
+  planting(): void { for (let i = 0; i < 5; i++) this.click(0.1 + i * 0.55, 0.35); }
+  planted(): void { this.tone('triangle', 330, 330, 0.5, 0.3); this.tone('triangle', 220, 220, 0.7, 0.3, 0.18); }
+  hurt(): void { this.hiss('lowpass', 900, 200, 0.1, 0.8); this.tone('sine', 140, 60, 0.12, 0.7); }
+  explode(): void { this.hiss('lowpass', 2400, 60, 1.6, 1.6); this.tone('sine', 90, 28, 1.3, 1.4); this.hiss('highpass', 3000, 900, 0.25, 0.7); }
+  chime(won: boolean): void { (won ? [523, 659, 784] : [392, 349, 262]).forEach((f, i) => this.tone('triangle', f, f, 0.5, 0.26, i * 0.13)); }
   step(): void { this.hiss('lowpass', 520 + Math.random() * 200, 140, 0.07, 0.3); }
   jump(): void { this.hiss('bandpass', 500, 900, 0.09, 0.12); }
   land(speed: number): void { this.hiss('lowpass', 480, 90, 0.13, Math.min(0.8, speed * 0.1)); }

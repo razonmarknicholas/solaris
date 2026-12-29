@@ -1,11 +1,11 @@
 // Turns mouse, keyboard and touch into one Command per simulation tick.
 import type { Command } from '../sim/world.ts';
 
-type Action = 'forward' | 'back' | 'left' | 'right' | 'jump' | 'crouch' | 'walk' | 'reload' | 'slot0' | 'slot1';
+type Action = 'forward' | 'back' | 'left' | 'right' | 'jump' | 'crouch' | 'walk' | 'reload' | 'use' | 'scores' | 'slot0' | 'slot1';
 // Crouch is C and not Ctrl, because Ctrl+W would close the browser tab.
 const KEYS: Record<string, Action> = {
   KeyW: 'forward', KeyS: 'back', KeyA: 'left', KeyD: 'right', ArrowUp: 'forward', ArrowDown: 'back', ArrowLeft: 'left', ArrowRight: 'right',
-  Space: 'jump', KeyC: 'crouch', ShiftLeft: 'walk', KeyR: 'reload', Digit1: 'slot0', Digit2: 'slot1',
+  Space: 'jump', KeyC: 'crouch', ShiftLeft: 'walk', KeyR: 'reload', KeyF: 'use', KeyE: 'use', Tab: 'scores', Digit1: 'slot0', Digit2: 'slot1',
 };
 const MOUSE_RADIANS = 0.00122, TOUCH_RADIANS = 0.0048, STICK = 52;
 
@@ -17,6 +17,7 @@ export class Input {
   active = false;
   onPause: () => void = () => {};
   onTouchMode: () => void = () => {};
+  get showScores(): boolean { return this.held.has('scores'); }
 
   private held = new Set<Action>();
   /** Presses since the last tick, so a tap shorter than a tick is never lost. */
@@ -111,6 +112,9 @@ export class Input {
     this.firing = this.crouchToggle = false; this.stickX = this.stickY = this.edge = 0; this.wantSlot = -1;
   }
 
+  /** Face a new way, for example at the start of a round. */
+  face(yaw: number): void { this.yaw = yaw; this.pitch = 0; this.crouchToggle = false; document.getElementById('t-crouch')!.classList.remove('on'); }
+
   /** Without pointer lock the cursor stops at the screen edge, so keep turning there. */
   frame(dt: number): void { if (this.edge) this.yaw -= this.edge * dt * 2.4; }
 
@@ -122,7 +126,7 @@ export class Input {
       moveX: on('right') - on('left') + this.stickX, moveY: on('forward') - on('back') + this.stickY,
       yaw: this.yaw, pitch: this.pitch,
       jump: !!on('jump'), crouch: !!on('crouch') || this.crouchToggle, walk: !!on('walk'),
-      fire: this.firing || this.tapped.has('fire'), reload: !!on('reload'), slot: this.wantSlot,
+      fire: this.firing || this.tapped.has('fire'), reload: !!on('reload'), use: !!on('use'), slot: this.wantSlot,
     };
     this.tapped.clear();
     this.wantSlot = -1;
@@ -131,7 +135,7 @@ export class Input {
 
   private bindTouch(): void {
     const stick = document.getElementById('stick')!, knob = document.getElementById('knob')!, crouch = document.getElementById('t-crouch')!;
-    const fingers = new Map<number, { role: 'stick' | 'look' | 'fire'; x: number; y: number }>();
+    const fingers = new Map<number, { role: 'stick' | 'look' | 'fire' | 'use'; x: number; y: number }>();
     addEventListener('pointerdown', (e) => {
       if (e.pointerType === 'touch' && !this.touch) { this.touch = true; this.onTouchMode(); }
     }, true);
@@ -145,10 +149,11 @@ export class Input {
       else if (button === 'crouch') { this.crouchToggle = !this.crouchToggle; crouch.classList.toggle('on', this.crouchToggle); }
       else if (button === 'pause') this.onPause();
       else {
-        const role = button === 'fire' ? 'fire' : e.clientX < innerWidth * 0.42 ? 'stick' : 'look';
+        const role = button === 'fire' || button === 'use' ? button : e.clientX < innerWidth * 0.42 ? 'stick' : 'look';
         if (role === 'stick' && [...fingers.values()].some((f) => f.role === 'stick')) return;
         fingers.set(e.pointerId, { role, x: e.clientX, y: e.clientY });
         if (role === 'fire') { this.firing = true; this.tapped.add('fire'); }
+        if (role === 'use') this.held.add('use');
         if (role === 'stick') { stick.style.left = `${e.clientX}px`; stick.style.top = `${e.clientY}px`; stick.classList.add('on'); }
       }
     });
@@ -161,13 +166,14 @@ export class Input {
         const push = k < 0.15 ? 0 : k;
         this.stickX = (dx / d) * push; this.stickY = (-dy / d) * push;
         knob.style.transform = `translate(${(dx / d) * k * STICK}px,${(dy / d) * k * STICK}px)`;
-      } else { this.look(dx * TOUCH_RADIANS, dy * TOUCH_RADIANS); f.x = e.clientX; f.y = e.clientY; }
+      } else if (f.role !== 'use') { this.look(dx * TOUCH_RADIANS, dy * TOUCH_RADIANS); f.x = e.clientX; f.y = e.clientY; }
     });
     const lift = (e: PointerEvent) => {
       const f = fingers.get(e.pointerId);
       if (!f) return;
       fingers.delete(e.pointerId);
       if (f.role === 'fire') this.firing = false;
+      if (f.role === 'use') this.held.delete('use');
       if (f.role === 'stick') { this.stickX = this.stickY = 0; knob.style.transform = ''; stick.classList.remove('on'); }
     };
     addEventListener('pointerup', lift);

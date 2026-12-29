@@ -34,6 +34,30 @@ export const BODY = {
 export const TARGET_HP = 150;
 export const TARGET_RESPAWN = 1.6;
 
+export const MATCH = {
+  teamSize: 5,
+  /** First to this many rounds wins. At 6-6 the 13th round decides. */
+  roundsToWin: 7,
+  /** Sides swap after this many rounds. */
+  half: 6,
+  prep: 8,
+  round: 115,
+  plant: 3.2,
+  defuse: 5,
+  fuse: 40,
+  /** Pause after a round is decided. */
+  after: 5,
+  reach: 1.5,
+  blastRadius: 11,
+} as const;
+
+/** Bot difficulty: easy, normal, hard. */
+export const SKILLS = [
+  { react: 0.62, error: 5.2, turn: 6, recoil: 0.3, head: 0.1 },
+  { react: 0.42, error: 3.2, turn: 9, recoil: 0.55, head: 0.22 },
+  { react: 0.27, error: 1.9, turn: 13, recoil: 0.8, head: 0.42 },
+] as const;
+
 export interface WeaponDef {
   id: 'rifle' | 'pistol';
   name: string;

@@ -2,7 +2,9 @@
 
 Isang orihinal na 5v5 tactical shooter para sa PC browser at phone. Three.js + TypeScript.
 
-**Ngayon:** practice range. May takbo, counter-strafe, crouch, talon, rifle (Meridian), pistol (Ember), recoil na napag-aaralan, headshot, reload, touch controls at FPS counter. Wala pang rounds, bots, o multiplayer.
+**Alam na kulang:** sa laban ng bots, 61–67% ang panalo ng umaatake (`npm run balance`). Babalansehin sa step 5 at 6.
+
+**Ngayon:** 5v5 laban sa bots sa mapang Aphelion, at practice range. May rounds, flare (ang bomba ng larong ito) na itinatanim at dini-defuse, palit ng panig pagkatapos ng round 6, minimap, scoreboard at panonood sa kakampi kapag patay. Wala pang bilihan, agents, o online.
 
 ## Commands
 
@@ -18,7 +20,11 @@ npm run dev
 npm run check
 ```
 
-`dev` = live build sa http://localhost:5173. `check` = types, tests at `dist/index.html` (isang file, puwede sa WebView).
+```bash
+npm run balance -- 14
+```
+
+`balance` = maraming laban ng bots, para makita kung patas ang mapa at mga numero. `dev` = live build sa http://localhost:5173. `check` = types, tests at `dist/index.html` (isang file, puwede sa WebView).
 Kailangan ang Node 22.18 pataas.
 
 ## Istruktura
@@ -45,12 +51,11 @@ Hindi nito mapipigilan ang aimbot: totoong pindot at tingin pa rin ang ipinapada
 - [x] 0. Setup
 - [x] 1. Movement
 - [x] 2. Shooting
-- [ ] 3. Dedicated game server: prediction, interpolation, lag compensation
-- [ ] 4. Rounds: 5v5, plant/defuse, palit ng panig
+- [ ] 3. Dedicated game server: prediction, interpolation, lag compensation (itinabi muna; kailangan bago ang online)
+- [x] 4. Rounds: 5v5, plant/defuse, palit ng panig
 - [ ] 5. Pera at bilihan
-- [ ] 6. Unang totoong mapa
+- [ ] 6. Unang totoong mapa (gray-box na Aphelion ang nandito na, kailangan pa ng playtest)
 - [ ] 7. Agents, 4 muna
-- [ ] 8. Bots
-- [ ] 9. Hotspot mode
-- [ ] 10. Art, tunog, animation
-- [ ] 11. Accounts, matchmaking, ranked, anti-cheat
+- [ ] 8. Bots (may basic na; susunod ang paggamit ng skills at pagbili)
+- [ ] 9. Art, tunog, animation
+- [ ] 10. Hotspot mode, accounts, matchmaking, ranked, anti-cheat

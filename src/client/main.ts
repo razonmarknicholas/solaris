@@ -1,38 +1,95 @@
 import * as THREE from 'three';
-import { RANGE } from '../sim/map.ts';
-import { MOVE, TICK, WEAPONS } from '../sim/rules.ts';
+import { APHELION, RANGE, cellAt, raycastMap } from '../sim/map.ts';
+import type { GameMap } from '../sim/map.ts';
+import { MATCH, MOVE, TICK, WEAPONS } from '../sim/rules.ts';
 import { createWorld, eyeHeight, spreadOf, step } from '../sim/world.ts';
-import type { GameEvent } from '../sim/world.ts';
+import type { GameEvent, Player, World } from '../sim/world.ts';
+import { createMatch, isAttacker, useAction } from '../sim/match.ts';
+import { canSee } from '../sim/bots.ts';
 import { Sound } from './audio.ts';
 import { Effects } from './effects.ts';
+import { Fighters, Flare } from './fighters.ts';
+import type { Pose } from './fighters.ts';
 import { Input } from './input.ts';
-import { buildMapMesh, buildSky, SUN } from './mapmesh.ts';
+import { buildMapMesh, buildMarkings, buildSky, SUN } from './mapmesh.ts';
+import { Minimap } from './minimap.ts';
 import { Targets } from './targets.ts';
 import { ViewModel } from './viewmodel.ts';
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
-const FOV = 70;
+const FOV = 70, ME = 0;
 const QUALITY = { low: { ratio: 1, density: 0.45 }, medium: { ratio: 1.5, density: 0.7 }, high: { ratio: 2, density: 1 } };
 type Quality = keyof typeof QUALITY;
 
-const settings = { sensitivity: 1, volume: 0.7, quality: 'medium' as Quality };
+const settings = { sensitivity: 1, volume: 0.7, quality: 'medium' as Quality, skill: 0 };
 try {
   const saved = JSON.parse(localStorage.getItem('solaris.settings') ?? '{}');
   if (saved.sensitivity >= 0.1 && saved.sensitivity <= 5) settings.sensitivity = saved.sensitivity;
   if (saved.volume >= 0 && saved.volume <= 1) settings.volume = saved.volume;
   if (Object.hasOwn(QUALITY, saved.quality)) settings.quality = saved.quality;
+  if ([0, 1, 2].includes(saved.skill)) settings.skill = saved.skill;
 } catch { /* storage can be blocked; defaults are fine */ }
 
 const stage = $('stage');
 const renderer = new THREE.WebGLRenderer({ canvas: $<HTMLCanvasElement>('view'), antialias: true, powerPreference: 'high-performance' });
 renderer.autoClear = false;
 const scene = new THREE.Scene(), camera = new THREE.PerspectiveCamera(FOV, 1, 0.05, 120);
-const world = createWorld(RANGE), me = world.players[0];
-const targets = new Targets(world), effects = new Effects(), gun = new ViewModel(), sound = new Sound(), input = new Input(stage);
+const effects = new Effects(), gun = new ViewModel(), sound = new Sound(), input = new Input(stage), flare = new Flare(), minimap = new Minimap($<HTMLCanvasElement>('map'));
 const sunLight = new THREE.DirectionalLight('#ffd9b0', 2.2);
 sunLight.position.copy(SUN);
-scene.add(buildSky(), buildMapMesh(RANGE), targets.group, effects.group, sunLight, new THREE.HemisphereLight('#d3e6e8', '#a08670', 2.1));
+scene.add(buildSky(), effects.group, flare.group, sunLight, new THREE.HemisphereLight('#d3e6e8', '#a08670', 2.1));
 camera.rotation.order = 'YXZ';
+
+// --- the current game -----------------------------------------------------------------------------
+
+interface Arena { group: THREE.Group; fences: THREE.Mesh }
+/** Baking a map takes a moment, so each is built once and kept. */
+const arenas = new Map<GameMap, Arena>();
+function arenaOf(map: GameMap): Arena {
+  let a = arenas.get(map);
+  if (!a) {
+    const { letters, fences } = buildMarkings(map);
+    a = { group: new THREE.Group().add(buildMapMesh(map), letters, fences), fences };
+    arenas.set(map, a);
+  }
+  return a;
+}
+
+let world!: World, me!: Player, arena!: Arena;
+let targets: Targets | null = null, fighters: Fighters | null = null;
+let before: Pose[] = [], poses: Pose[] = [], eyes: number[] = [];
+const stats = { shots: 0, hits: 0, heads: 0, kills: 0 };
+let watching = ME;
+/** Enemies my team can see now, for the minimap. */
+const seen = new Set<number>();
+
+function dispose(o: THREE.Object3D): void {
+  o.traverse((x) => {
+    if (!(x instanceof THREE.Mesh || x instanceof THREE.Sprite)) return;
+    x.geometry.dispose();
+    for (const m of [x.material].flat() as THREE.MeshBasicMaterial[]) { m.map?.dispose(); m.dispose(); }
+  });
+}
+
+function startGame(mode: 'match' | 'range'): void {
+  for (const old of [targets, fighters]) if (old) { scene.remove(old.group); dispose(old.group); }
+  if (arena) scene.remove(arena.group);
+  targets = null; fighters = null;
+  world = mode === 'match' ? createMatch(APHELION, { seed: (Math.random() * 2 ** 32) >>> 0, skill: settings.skill }) : createWorld(RANGE);
+  me = world.players[ME];
+  arena = arenaOf(world.map);
+  scene.add(arena.group);
+  if (mode === 'match') scene.add((fighters = new Fighters(world, me.team)).group);
+  else scene.add((targets = new Targets(world)).group);
+  minimap.use(world.map);
+  before = world.players.map(poseOf); poses = world.players.map(poseOf); eyes = world.players.map(eyeHeight);
+  stats.shots = stats.hits = stats.heads = stats.kills = 0;
+  watching = ME; owed = 0; seen.clear(); feed.textContent = ''; banner.className = '';
+  effects.clearHoles();
+  input.face(me.yaw);
+  document.body.classList.toggle('match', mode === 'match');
+}
+const poseOf = (p: Player): Pose => ({ x: p.x, y: p.y, z: p.z, yaw: p.yaw, pitch: p.pitch });
 
 // --- settings and resolution ------------------------------------------------------------------
 
@@ -59,35 +116,52 @@ const sens = $<HTMLInputElement>('sens'), vol = $<HTMLInputElement>('vol');
 sens.value = String(settings.sensitivity); vol.value = String(settings.volume);
 sens.oninput = () => { settings.sensitivity = Number(sens.value); applySettings(); };
 vol.oninput = () => { settings.volume = Number(vol.value); applySettings(); };
-document.querySelectorAll<HTMLInputElement>('[name=quality]').forEach((r) => {
-  r.checked = r.value === settings.quality;
-  r.onchange = () => { settings.quality = r.value as Quality; applySettings(); };
-});
+function radios(name: string, value: string, set: (v: string) => void): void {
+  document.querySelectorAll<HTMLInputElement>(`[name=${name}]`).forEach((r) => {
+    r.checked = r.value === value;
+    r.onchange = () => { set(r.value); applySettings(); };
+  });
+}
+radios('quality', settings.quality, (v) => { settings.quality = v as Quality; });
+// Takes effect in the match being played too.
+radios('skill', String(settings.skill), (v) => { settings.skill = Number(v); if (world.match) world.match.skill = settings.skill; });
 
 // --- menu -------------------------------------------------------------------------------------
 
+const DEFAULT_LINE = 'Two teams, one flare. Plant it at A or B, or stop them. First to 7 rounds.';
 function setPlaying(on: boolean): void {
   document.body.classList.toggle('playing', on);
-  $('play').textContent = 'Resume';
-  if (on) { sound.start(); input.capture(); } else { input.letGo(); $('play').focus(); }
+  if (on) { sound.start(); input.capture(); return; }
+  input.letGo();
+  document.body.classList.add('paused');
+  $('resume').focus();
 }
-$('play').onclick = () => setPlaying(true);
-$('reset').onclick = () => { stats.shots = stats.hits = stats.heads = stats.kills = 0; effects.clearHoles(); };
+function begin(mode: 'match' | 'range'): void {
+  startGame(mode);
+  document.body.classList.remove('paused');
+  $('line').textContent = DEFAULT_LINE;
+  setPlaying(true);
+}
+$('resume').onclick = () => setPlaying(true);
+$('play').onclick = () => begin('match');
+$('range').onclick = () => begin('range');
 input.onPause = () => setPlaying(false);
 const touchMode = () => document.body.classList.toggle('touch', input.touch);
 input.onTouchMode = touchMode;
-touchMode();
 
 // --- HUD --------------------------------------------------------------------------------------
 
-const stats = { shots: 0, hits: 0, heads: 0, kills: 0 };
 const shown = new Map<string, string>();
 /** Touch the DOM only when the text really changed. */
 function text(id: string, value: string): void {
   if (shown.get(id) !== value) { shown.set(id, value); $(id).textContent = value; }
 }
-const cross = $('cross'), marker = $('marker'), kill = $('kill');
-let gap = 0, crossDrawn = -1, streak = 0, streakLeft = 0;
+function toggle(id: string, cls: string, on: boolean): void {
+  const key = `${id}.${cls}`, v = String(on);
+  if (shown.get(key) !== v) { shown.set(key, v); $(id).classList.toggle(cls, on); }
+}
+const cross = $('cross'), marker = $('marker'), kill = $('kill'), feed = $('feed'), banner = $('banner'), hurt = $('hurt');
+let gap = 0, crossDrawn = -1, streak = 0, streakLeft = 0, scoresDrawn = 0;
 
 function hud(dt: number): void {
   const w = WEAPONS[me.slot];
@@ -96,13 +170,58 @@ function hud(dt: number): void {
   gap += (px - gap) * Math.min(1, dt * 30);
   const g = Math.round(3 + gap);
   if (g !== crossDrawn) { crossDrawn = g; cross.style.setProperty('--g', `${g}px`); }
+  toggle('hud', 'dead', !me.alive);
   text('gun', w.name);
   text('ammo', me.reloading > 0 ? '…' : String(me.ammo[me.slot]));
   text('mag', `/ ${w.mag}`);
   text('note', me.reloading > 0 ? 'Reloading' : me.ammo[me.slot] <= w.mag * 0.2 ? 'Low ammo' : '');
-  text('s-kills', String(stats.kills));
-  text('s-acc', stats.shots ? `${Math.round((stats.hits / stats.shots) * 100)}%` : '–');
-  text('s-head', stats.hits ? `${Math.round((stats.heads / stats.hits) * 100)}%` : '–');
+  const m = world.match;
+  if (!m) {
+    text('s-kills', String(stats.kills));
+    text('s-acc', stats.shots ? `${Math.round((stats.hits / stats.shots) * 100)}%` : '–');
+    text('s-head', stats.hits ? `${Math.round((stats.heads / stats.hits) * 100)}%` : '–');
+    return;
+  }
+
+  text('hp', String(me.hp));
+  text('us', String(m.score[me.team])); text('them', String(m.score[1 - me.team]));
+  const left = Math.max(0, Math.ceil(m.timeLeft));
+  // The exact fuse is not shown: you hear it.
+  text('clock', m.phase === 'planted' ? 'Flare lit' : m.phase === 'ended' || m.phase === 'over' ? '–' : `${Math.floor(left / 60)}:${String(left % 60).padStart(2, '0')}`);
+  toggle('clock', 'hot', m.phase === 'planted' || (m.phase === 'live' && left <= 15));
+  const attack = isAttacker(world, me);
+  text('side', `Round ${m.round} · ${attack ? 'Attack' : 'Defend'}`);
+  const count = (t: number) => world.players.filter((p) => p.alive && p.team === t).length;
+  text('us-left', `${count(me.team)} alive`); text('them-left', `${count(1 - me.team)} alive`);
+
+  const action = useAction(world, me), key = input.touch ? 'Hold Use' : 'Hold F';
+  toggle('t-use', 'can', !!action);
+  let tip = '';
+  if (!me.alive) tip = watching === ME ? 'Your team is down' : `Watching ${world.players[watching].name}`;
+  else if (m.phase === 'prep') tip = attack ? 'You carry the flare. Plant it at A or B.' : 'Hold A and B. Stop the plant.';
+  else if (action && !me.using) tip = `${key} to ${action}`;
+  else if (me.using) tip = action === 'plant' ? 'Planting' : 'Defusing';
+  else if (m.phase === 'live' && m.flare.carrier === me.id) tip = 'You carry the flare';
+  else if (m.phase === 'live' && attack && m.flare.state === 'dropped') tip = 'Flare dropped';
+  else if (m.phase === 'planted') tip = attack ? `Guard the flare at ${m.flare.site}` : `Defuse the flare at ${m.flare.site}`;
+  text('tip', tip);
+  const need = action === 'defuse' ? MATCH.defuse : MATCH.plant;
+  toggle('bar', 'on', me.using > 0);
+  if (me.using > 0) $('fill').style.transform = `scaleX(${me.using / need})`;
+
+  const showScores = input.showScores || m.phase === 'over';
+  toggle('scores', 'on', showScores);
+  if (showScores && (scoresDrawn -= dt) <= 0) { scoresDrawn = 0.3; drawScores(); }
+  minimap.draw(world, watching, poses, camera.rotation.y, seen);
+}
+
+function drawScores(): void {
+  const rows = [me.team, 1 - me.team].map((t) => {
+    const team = world.players.filter((p) => p.team === t).sort((a, b) => b.kills - a.kills || a.deaths - b.deaths);
+    return `<tbody class="${t === me.team ? 'ours' : 'theirs'}">${team.map((p) =>
+      `<tr class="${p.alive ? '' : 'down'}"><th scope="row">${p.name}</th><td>${p.kills}</td><td>${p.deaths}</td></tr>`).join('')}</tbody>`;
+  });
+  $('scores').innerHTML = `<table><thead><tr><th scope="col">Player</th><td>Kills</td><td>Deaths</td></tr></thead>${rows.join('')}</table>`;
 }
 
 function replay(el: HTMLElement, cls: string): void {
@@ -110,78 +229,177 @@ function replay(el: HTMLElement, cls: string): void {
   void el.offsetWidth; // restart the CSS animation
   el.className = cls;
 }
+function announce(title: string, line: string, tone = ''): void {
+  $('b-title').textContent = title; $('b-line').textContent = line;
+  replay(banner, `show ${tone}`);
+}
 
 // --- events from the simulation -----------------------------------------------------------------
 
-const at = new THREE.Vector3(), dir = new THREE.Vector3(), muzzle = new THREE.Vector3();
+const at = new THREE.Vector3(), dir = new THREE.Vector3(), muzzle = new THREE.Vector3(), shotDir = new THREE.Vector3(0, 0, -1);
+
+/** Play a sound where another player is. */
+function heard(x: number, z: number, make: () => void): void {
+  const dx = x - camera.position.x, dz = z - camera.position.z, d = Math.hypot(dx, dz);
+  const pan = d < 0.5 ? 0 : (dx * Math.cos(camera.rotation.y) - dz * Math.sin(camera.rotation.y)) / d;
+  const blocked = d > 0.5 && !!raycastMap(world.map, camera.position.x, camera.position.y, camera.position.z, dx / d, 0, dz / d, d);
+  sound.from(d, pan, blocked, make);
+}
+
+const REASONS = { elimination: 'Team eliminated', time: 'Time ran out', exploded: 'The flare went off', defused: 'Flare defused' };
+
 function handle(e: GameEvent): void {
-  if (e.type === 'respawn') { targets.respawn(e.by); return; }
-  if (e.by !== me.id) return;
   switch (e.type) {
-    case 'shot':
-      stats.shots++;
-      gun.fire(e.slot); sound.shot(e.slot);
-      at.set(e.x, e.y, e.z);
-      muzzle.set(0.12, -0.1, -0.7).applyQuaternion(camera.quaternion).add(camera.position);
-      effects.tracer(muzzle, at);
-      if (e.surface) effects.impact(at, dir.set(e.surface.nx, e.surface.ny, e.surface.nz));
-      shotDir.set(e.dx, e.dy, e.dz);
-      break;
-    case 'hit': {
-      stats.hits++;
-      if (e.zone === 'head') stats.heads++;
-      sound.hit(e.zone === 'head');
-      targets.hit(e.target, e.killed, shotDir.x, shotDir.z);
-      effects.burst(at.set(e.x, e.y, e.z), dir.copy(shotDir).negate(), e.zone === 'head' ? 16 : 8, e.zone === 'head' ? '#ff6a3c' : '#fff1da', 2.8);
-      replay(marker, e.killed ? 'kill' : e.zone === 'head' ? 'head' : 'hit');
-      if (e.killed) {
-        stats.kills++; streak = streakLeft > 0 ? streak + 1 : 1; streakLeft = 5;
-        sound.kill(streak);
-        kill.textContent = `${e.zone === 'head' ? 'Headshot' : 'Down'}${streak > 1 ? ` ×${streak}` : ''}`;
-        replay(kill, 'show');
-      }
-      break;
+    case 'shot': shot(e); return;
+    case 'hit': hit(e); return;
+    case 'respawn': targets?.respawn(e.by); return;
+    case 'round': {
+      input.face(me.yaw); watching = ME; owed = 0;
+      world.players.forEach((p, i) => { before[i] = poseOf(p); eyes[i] = eyeHeight(p); });
+      const m = world.match!, swapped = m.round === MATCH.half + 1;
+      announce(isAttacker(world, me) ? 'Attack' : 'Defend', swapped ? 'Sides have swapped' : `Round ${m.round}`);
+      effects.clearHoles();
+      return;
     }
-    case 'reload': sound.reload(WEAPONS[me.slot].reload); break;
-    case 'dry': sound.dry(); break;
-    case 'equip': sound.equip(); break;
-    case 'jump': sound.jump(); break;
-    case 'step': sound.step(); break;
-    case 'land': sound.land(e.speed); gun.land(e.speed); break;
+    case 'round-end': {
+      const won = e.winner === me.team;
+      announce(won ? 'Round won' : 'Round lost', REASONS[e.reason], won ? 'good' : 'bad'); sound.chime(won);
+      return;
+    }
+    case 'match-end': {
+      const won = e.winner === me.team, m = world.match!;
+      setPlaying(false);
+      document.body.classList.remove('paused');
+      $('line').textContent = `${won ? 'You won' : 'You lost'} ${m.score[me.team]}–${m.score[1 - me.team]}. You got ${me.kills} kills and died ${me.deaths} times.`;
+      $('play').focus();
+      return;
+    }
+    case 'exploded': effects.explode(e.x, e.z); heard(e.x, e.z, () => sound.explode()); if (!me.alive && watching === ME) replay(hurt, 'hit'); return;
+    case 'planted': announce('Flare lit', `Site ${world.match!.flare.site}`); sound.planted(); return;
+    case 'live': sound.equip(); return;
+    case 'defused': case 'drop': return;
+    case 'pickup': if (e.by === ME) { sound.equip(); announce('You have the flare', 'Plant it at A or B'); } return;
+  }
+  const mine = e.by === ME, p = world.players[e.by];
+  const play = (make: () => void) => { if (mine) make(); else heard(p.x, p.z, make); };
+  switch (e.type) {
+    case 'planting': case 'defusing': play(() => sound.planting()); break;
+    case 'reload': play(() => sound.reload(WEAPONS[p.slot].reload)); break;
+    case 'step': play(() => sound.step()); break;
+    case 'land': play(() => sound.land(e.speed)); if (mine) gun.land(e.speed); break;
+    case 'jump': if (mine) sound.jump(); break;
+    case 'dry': if (mine) sound.dry(); break;
+    case 'equip': if (mine) sound.equip(); break;
   }
 }
-const shotDir = new THREE.Vector3(0, 0, -1);
+
+function shot(e: Extract<GameEvent, { type: 'shot' }>): void {
+  at.set(e.x, e.y, e.z);
+  shotDir.set(e.dx, e.dy, e.dz);
+  if (e.by === ME) {
+    stats.shots++;
+    gun.fire(e.slot); sound.shot(e.slot);
+    muzzle.set(0.12, -0.1, -0.7).applyQuaternion(camera.quaternion).add(camera.position);
+  } else {
+    const p = world.players[e.by];
+    heard(p.x, p.z, () => sound.shot(e.slot));
+    muzzle.set(p.x, p.y + eyeHeight(p) - 0.35, p.z).addScaledVector(shotDir, 0.8);
+  }
+  effects.tracer(muzzle, at);
+  if (e.surface) effects.impact(at, dir.set(e.surface.nx, e.surface.ny, e.surface.nz));
+}
+
+function hit(e: Extract<GameEvent, { type: 'hit' }>): void {
+  const head = e.zone === 'head', by = world.players[e.by], victim = world.players[e.target];
+  targets?.hit(e.target, e.killed, shotDir.x, shotDir.z);
+  fighters?.hit(e.target, shotDir.x, shotDir.z);
+  if (e.target !== ME) effects.burst(at.set(e.x, e.y, e.z), dir.copy(shotDir).negate(), head ? 16 : 8, head ? '#ff6a3c' : '#fff1da', 2.8);
+  if (e.target === ME) {
+    sound.hurt();
+    // Point the arc at whoever fired: 0 degrees is straight ahead.
+    const away = Math.atan2(-(by.x - me.x), -(by.z - me.z)) - input.yaw;
+    hurt.style.setProperty('--a', `${(-away * 180) / Math.PI}deg`);
+    replay(hurt, 'hit');
+  }
+  if (world.match && e.killed) {
+    const row = document.createElement('div');
+    const name = (p: Player) => { const s = document.createElement('b'); s.textContent = p.name; s.className = p.team === me.team ? 'ours' : 'theirs'; return s; };
+    row.append(name(by), ` ${WEAPONS[by.slot].name}${head ? ' headshot' : ''} `, name(victim));
+    feed.append(row);
+    while (feed.childElementCount > 4) feed.firstElementChild!.remove();
+    setTimeout(() => row.remove(), 5000);
+  }
+  if (e.by !== ME) return;
+  stats.hits++;
+  if (head) stats.heads++;
+  sound.hit(head);
+  replay(marker, e.killed ? 'kill' : head ? 'head' : 'hit');
+  if (!e.killed) return;
+  stats.kills++; streak = streakLeft > 0 ? streak + 1 : 1; streakLeft = 5;
+  sound.kill(streak);
+  kill.textContent = `${head ? 'Headshot' : 'Down'}${streak > 1 ? ` ×${streak}` : ''}`;
+  replay(kill, 'show');
+}
 
 // --- main loop ----------------------------------------------------------------------------------
 
-const before = world.players.map((p) => ({ x: p.x, y: p.y, z: p.z, eye: eyeHeight(p) }));
-let last = performance.now(), owed = 0, eyeY = eyeHeight(me), lastYaw = 0, lastPitch = 0;
+let last = performance.now(), owed = 0, eyeY = 1.45, lastYaw = 0, lastPitch = 0;
 let frames = 0, since = 0, slow = 0, fpsBefore = 0;
 
 function advance(dt: number): void {
   owed += dt;
-  while (owed >= TICK) {
+  while (owed >= TICK && input.active) {
     owed -= TICK;
-    world.players.forEach((p, i) => { const b = before[i]; b.x = p.x; b.y = p.y; b.z = p.z; b.eye = eyeHeight(p); });
-    for (const e of step(world, new Map([[me.id, input.sample()]]))) handle(e);
+    world.players.forEach((p, i) => { before[i] = poseOf(p); eyes[i] = eyeHeight(p); });
+    for (const e of step(world, new Map([[ME, input.sample()]]))) handle(e);
+    if (world.match && world.tick % 12 === 0) spot();
   }
 }
+
+function spot(): void {
+  seen.clear();
+  const facing = (a: Player, b: Player) => (b.x - a.x) * -Math.sin(a.yaw) + (b.z - a.z) * -Math.cos(a.yaw) > 0.4 * Math.hypot(b.x - a.x, b.z - a.z);
+  for (const o of world.players) {
+    if (o.team !== me.team && o.alive && world.players.some((p) => p.team === me.team && p.alive && facing(p, o) && canSee(world, p, o))) seen.add(o.id);
+  }
+}
+
+/** While dead, look through a living teammate's eyes. */
+function chooseView(): void {
+  if (me.alive) { watching = ME; return; }
+  if (watching !== ME && world.players[watching].alive) return;
+  watching = world.players.find((p) => p.alive && p.team === me.team && p.id !== ME)?.id ?? ME;
+}
+
+const mixAngle = (a: number, b: number, k: number) => a + (b - a - Math.PI * 2 * Math.round((b - a) / (Math.PI * 2))) * k;
 
 function frame(now: number): void {
   requestAnimationFrame(frame);
   const real = (now - last) / 1000, dt = Math.min(0.1, real);
   last = now;
+  if (input.active) { input.frame(dt); advance(dt); }
   const playing = input.active;
-  if (playing) { input.frame(dt); advance(dt); }
 
   // Draw between the last two ticks, but turn with the newest mouse position.
-  const k = owed / TICK, mix = (a: number, b: number) => a + (b - a) * k;
-  const b = before[0], y = mix(b.y + b.eye, me.y + eyeHeight(me));
-  eyeY = Math.abs(y - eyeY) > 1.5 ? y : eyeY + (y - eyeY) * Math.min(1, dt * (me.grounded ? 22 : 60));
-  camera.position.set(mix(b.x, me.x), eyeY, mix(b.z, me.z));
-  camera.rotation.set(input.pitch, input.yaw, 0);
+  const k = Math.min(1, owed / TICK), mix = (a: number, b: number) => a + (b - a) * k;
+  world.players.forEach((p, i) => {
+    const b = before[i], o = poses[i];
+    o.x = mix(b.x, p.x); o.y = mix(b.y, p.y); o.z = mix(b.z, p.z); o.yaw = mixAngle(b.yaw, p.yaw, k); o.pitch = mix(b.pitch, p.pitch);
+  });
+  chooseView();
+  const v = world.players[watching], pose = poses[watching];
+  const y = pose.y + (v.alive ? mix(eyes[watching], eyeHeight(v)) : 0.35);
+  eyeY = Math.abs(y - eyeY) > 1.5 ? y : eyeY + (y - eyeY) * Math.min(1, dt * (!v.alive ? 7 : v.grounded ? 22 : 60));
+  camera.position.set(pose.x, eyeY, pose.z);
+  if (watching === ME) camera.rotation.set(input.pitch, input.yaw, 0);
+  else camera.rotation.set(pose.pitch, pose.yaw, 0);
   camera.updateMatrixWorld();
-  world.players.forEach((p, i) => { if (i) { const o = before[i]; targets.update(p, mix(o.x, p.x), mix(o.y, p.y), mix(o.z, p.z), playing ? dt : 0); } });
+
+  const animate = playing ? dt : 0;
+  if (targets) for (const p of world.players) if (p.id) targets.update(p, poses[p.id].x, poses[p.id].y, poses[p.id].z, animate);
+  fighters?.update(world, poses, me.team, watching, animate);
+  if (flare.update(world, animate)) heard(world.match!.flare.x, world.match!.flare.z, () => sound.beep());
+  arena.fences.visible = world.match?.phase === 'prep';
   if (playing) {
     effects.update(dt);
     gun.update(me, input.yaw - lastYaw, input.pitch - lastPitch, dt);
@@ -192,8 +410,7 @@ function frame(now: number): void {
 
   renderer.clear();
   renderer.render(scene, camera);
-  renderer.clearDepth();
-  renderer.render(gun.scene, gun.camera);
+  if (me.alive) { renderer.clearDepth(); renderer.render(gun.scene, gun.camera); }
   if (playing) watchFps(real);
 }
 
@@ -213,8 +430,13 @@ function watchFps(real: number): void {
   resize();
 }
 
+touchMode();
+startGame('match');
+$('line').textContent = DEFAULT_LINE;
 applySettings();
 gun.update(me, 0, 0, 0);
 requestAnimationFrame(frame);
 
-if (location.search.includes('debug')) Object.assign(window, { solaris: { world, input, renderer, advance, stats, MOVE } });
+if (location.search.includes('debug')) {
+  Object.assign(window, { solaris: { get world() { return world; }, input, renderer, stats, MOVE, cellAt, get watching() { return watching; } } });
+}

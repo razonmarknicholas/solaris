@@ -13,6 +13,8 @@ export class Effects {
   private sparks: THREE.InstancedMesh;
   private bits = Array.from({ length: SPARKS }, () => ({ p: new THREE.Vector3(), v: new THREE.Vector3(), life: 0, size: 0 }));
   private holes: THREE.InstancedMesh;
+  private blast = new THREE.Mesh(new THREE.SphereGeometry(1, 28, 18), new THREE.MeshBasicMaterial({ color: '#ffd9a0', transparent: true, depthWrite: false, side: THREE.DoubleSide }));
+  private blastAge = 9;
   private nextTracer = 0; private nextSpark = 0; private nextHole = 0;
 
   constructor() {
@@ -28,7 +30,8 @@ export class Effects {
     for (let i = 0; i < SPARKS; i++) { this.sparks.setMatrixAt(i, ZERO); this.sparks.setColorAt(i, new THREE.Color('#fff')); }
     for (let i = 0; i < HOLES; i++) this.holes.setMatrixAt(i, ZERO);
     this.sparks.frustumCulled = this.holes.frustumCulled = false;
-    this.group.add(this.sparks, this.holes);
+    this.blast.visible = false;
+    this.group.add(this.sparks, this.holes, this.blast);
   }
 
   tracer(from: THREE.Vector3, to: THREE.Vector3): void {
@@ -56,12 +59,18 @@ export class Effects {
     this.sparks.instanceColor!.needsUpdate = true;
   }
 
+  explode(x: number, z: number): void { this.blast.position.set(x, 0.5, z); this.blastAge = 0; }
+
   clearHoles(): void {
     for (let i = 0; i < HOLES; i++) this.holes.setMatrixAt(i, ZERO);
     this.holes.instanceMatrix.needsUpdate = true;
   }
 
   update(dt: number): void {
+    this.blastAge += dt;
+    this.blast.visible = this.blastAge < 1;
+    this.blast.scale.setScalar(0.3 + 11 * (1 - (1 - Math.min(1, this.blastAge)) ** 3));
+    this.blast.material.opacity = Math.max(0, 0.9 * (1 - this.blastAge));
     for (const t of this.tracers) {
       if (!t.mesh.visible) continue;
       const head = Math.min(t.length, 3 + t.life * 260), tail = Math.max(0.5, head - 7);
