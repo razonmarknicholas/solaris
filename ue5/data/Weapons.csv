@@ -1,0 +1,6 @@
+---,Name,Price,Damage,HeadMult,Pellets,Interval,Auto,Mag,Reload,Equip,MoveScale,RangeCm,FalloffNearCm,FalloffFarCm,FalloffLeast,Zoom,SpreadBase,SpreadScoped,SpreadPerShot,SpreadMaxShots,SpreadMove,SpreadAir,CrouchScale,KickUp,KickShots,KickSway,KickSwayFrom
+rifle,Meridian,2900,40,4,1,0.1,true,30,2.5,0.7,1,12000,12000,12000,1,0,0.12,0.12,0.05,10,4.2,8,0.75,5.2,5,1.9,6
+pistol,Ember,0,26,4,1,0.15,false,12,1.6,0.45,1.06,12000,12000,12000,1,0,0.3,0.3,0.22,5,2.2,6,0.8,3.6,2.5,0,0
+smg,Flicker,950,22,3,1,0.072,true,30,2.1,0.55,1.04,9000,1400,3000,0.65,0,0.4,0.4,0.07,12,1.7,5,0.8,3.8,7,1.5,7
+shotgun,Scorch,900,17,2.5,8,0.85,false,6,2.6,0.65,1.02,5000,600,1500,0.3,0,2.7,2.7,0.3,2,0.8,1.5,0.92,1.5,2,0,0
+sniper,Zenith,4700,150,2,1,1.45,false,5,3.4,1,0.9,20000,20000,20000,1,3.4,5,0.02,0,1,7,12,0.9,0,1,0,0

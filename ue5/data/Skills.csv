@@ -1,0 +1,13 @@
+---,Name,About,Aim,Params
+dash,Dash,Burst in the direction you are moving,now,speed=1700;time=0.2
+flash,Flash,Blinds enemies who are looking at it. Look away yourself,throw,fuse=0.75;range=4000;blind=2;glance=0.5
+overdrive,Overdrive,Faster legs and reloads. Kills heal you and refill Dash,now,time=9;speed=1.22;heal=50
+smoke,Smoke,A cloud nobody can see through,spot,arm=0.6;time=14;radius=310
+fire,Cinder,"Burns the ground where it lands, and you if you stand in it",throw,time=7;radius=270;dps=42
+eclipse,Eclipse,Enemies can only see a few metres,now,time=6;sight=900
+mend,Mend,"Heals the teammate you look at, or yourself",now,amount=60;time=3;reach=1400
+barrier,Barrier,A wall that stops bullets until it breaks,wall,time=16;half=300;height=270;ahead=240;hp=480
+revive,Second Dawn,Brings back a fallen teammate next to you,now,reach=300
+radar,Radar,Shows enemies near it through walls,throw,time=2.6;radius=1300;mark=1.2
+shock,Shock,Slows enemies and ruins their aim,throw,radius=460;time=2.6;slow=0.5;spread=3
+sunfall,Sunfall,Calls down a burning beam,spot,arm=1.5;time=2.6;radius=360;dps=85

@@ -14,6 +14,7 @@
     "test": "node --test test/*.test.ts",
     "load": "node scripts/load.ts",
     "balance": "node scripts/balance.ts",
+    "export-ue": "node scripts/export-ue.ts",
     "check": "npm run typecheck && npm test && npm run build"
   },
   "dependencies": {
