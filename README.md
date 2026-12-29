@@ -2,9 +2,9 @@
 
 Isang orihinal na 5v5 tactical shooter para sa PC browser at phone. Three.js + TypeScript.
 
-**Alam na kulang:** sa laban ng bots, 50–57% ang panalo ng umaatake (`npm run balance`). Itutuloy ang pagbabalanse kapag may agents at totoong playtest na.
+**Alam na kulang:** sa laban ng bots, 50–56% ang panalo ng umaatake (`npm run balance`). Bots pa lang ang batayan; kailangan ng totoong playtest.
 
-**Ngayon:** 5v5 laban sa bots sa mapang Aphelion, at practice range. May rounds, flare (ang bomba ng larong ito) na itinatanim at dini-defuse, palit ng panig pagkatapos ng round 6, minimap, scoreboard at panonood sa kakampi kapag patay. May credits, shield, limang baril, bilihan, at baril na naiiwan sa sahig. Wala pang agents o online.
+**Ngayon:** 5v5 laban sa bots sa mapang Aphelion, at practice range. May rounds, flare (ang bomba ng larong ito) na itinatanim at dini-defuse, palit ng panig pagkatapos ng round 6, minimap, scoreboard at panonood sa kakampi kapag patay. May credits, shield, limang baril, bilihan, at baril na naiiwan sa sahig. May apat na agents na may tig-tatlong skill, at ginagamit din ng bots ang mga ito. Wala pang online.
 
 ## Commands
 
@@ -37,6 +37,19 @@ Kailangan ang Node 22.18 pataas.
 
 `step(world, commands)` lang ang nagpapausad ng laro, 64 beses bawat segundo. `Command` (pindot at direksyon ng tingin) lang ang galing sa player; `GameEvent` ang lumalabas para sa itsura at tunog. Plain data ang `World`, kaya puwedeng ipadala at ulitin.
 
+## Agents
+
+English lang ang lahat ng text sa laro. Nasa `src/sim/agents.ts` ang mga numero, sa `skills.ts` ang patakaran, at sa `src/client/skillfx.ts` ang itsura.
+
+| Agent | Role | Q, libre bawat round | E, binibili | X, 6 puntos |
+|---|---|---|---|---|
+| Comet | Duelist | Dash | Flash | Overdrive |
+| Umbra | Controller | Smoke | Cinder | Eclipse |
+| Beacon | Sentinel | Mend | Barrier | Second Dawn |
+| Lance | Initiator | Radar | Shock | Sunfall |
+
+Isang puntos sa bawat kill, kamatayan, tanim at defuse. Kung ano ang humaharang sa tingin sa screen ay siya ring humaharang sa bots (`sight.ts`).
+
 ## Mapa at lisensya
 
 Letra-letrang grid ang mapa sa `src/sim/map.ts`; iisa ang gamit ng banggaan, bala, bots, minimap at itsura. Ang `src/client/mapmesh.ts` ang gumagawa ng 3D at nagbe-bake ng ilaw pagbukas ng laro.
@@ -61,7 +74,7 @@ Hindi nito mapipigilan ang aimbot: totoong pindot at tingin pa rin ang ipinapada
 - [x] 4. Rounds: 5v5, plant/defuse, palit ng panig
 - [x] 5. Pera at bilihan
 - [x] 6. Unang mapa: Aphelion (kailangan pa ng playtest ng totoong players)
-- [ ] 7. Agents, 4 muna
-- [ ] 8. Bots (may basic na; susunod ang paggamit ng skills at pagbili)
+- [x] 7. Agents: Comet, Umbra, Beacon, Lance
+- [x] 8. Bots: nagpaplano, bumibili at gumagamit ng skills, tatlong antas
 - [ ] 9. Art, tunog, animation
 - [ ] 10. Hotspot mode, accounts, matchmaking, ranked, anti-cheat
