@@ -2,6 +2,7 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { MOVE, WEAPONS } from '../sim/rules.ts';
+import { GLOW } from './palette.ts';
 import type { Player } from '../sim/world.ts';
 
 const INK = '#22363d', STEEL = '#51666c', BONE = '#eee4d2', HOT = '#ea5530', GLOVE = '#2b4a50', SLEEVE = '#d9cdb8';
@@ -29,7 +30,7 @@ function tube(from: number, to: number, y: number, r: number, color: string): TH
 }
 
 /** A gloved hand and forearm. The origin is the middle of the palm. */
-function hand(side: 1 | -1): THREE.BufferGeometry {
+function hand(side: 1 | -1, glow: string): THREE.BufferGeometry {
   const parts: THREE.BufferGeometry[] = [];
   const limb = (a: THREE.Vector3, b: THREE.Vector3, r: number, color: string) => {
     const d = b.clone().sub(a), g = new THREE.CapsuleGeometry(r, d.length(), 4, 10);
@@ -45,7 +46,8 @@ function hand(side: 1 | -1): THREE.BufferGeometry {
     limb(v(-0.006, 0.022 - 0.045, z - 0.004), v(-0.026, -0.006, z - 0.004), 0.009, GLOVE);
   }
   limb(v(0.022, 0.012, 0.01), v(0.0, 0.034, -0.026), 0.0105, GLOVE);
-  limb(v(0.026, -0.022, 0.035), v(0.05, -0.06, 0.09), 0.026, HOT);
+  limb(v(0.026, -0.022, 0.035), v(0.05, -0.06, 0.09), 0.026, glow);
+  parts.push(paint(new THREE.BoxGeometry(0.012, 0.03, 0.04).translate(0.047 * side, -0.002, 0.004), glow));
   limb(v(0.05, -0.06, 0.09), v(0.17, -0.24, 0.36), 0.04, SLEEVE);
   return mergeGeometries(parts)!;
 }
@@ -81,6 +83,9 @@ export class ViewModel {
   readonly camera = new THREE.PerspectiveCamera(56, 1, 0.01, 5);
   private guns: Gun[];
   private left: THREE.Mesh; private right: THREE.Mesh;
+  /** Gloves in the agent's own light, built when first worn. */
+  private gloves: [THREE.BufferGeometry, THREE.BufferGeometry][] = []; private worn = -1;
+  private casting = 0; private spark: THREE.Mesh<THREE.BufferGeometry, THREE.MeshBasicMaterial>;
   private rig = new THREE.Group();
   private flash: THREE.Mesh<THREE.PlaneGeometry, THREE.MeshBasicMaterial>;
   private back = new Spring(420, 26); private rise = new Spring(300, 20); private roll = new Spring(260, 18);
@@ -91,7 +96,9 @@ export class ViewModel {
     const mat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.55, metalness: 0.15 });
     const mesh = (parts: THREE.BufferGeometry[]) => new THREE.Mesh(mergeGeometries(parts)!, mat);
     this.guns = BUILDERS.map((b) => b(mesh));
-    this.left = mesh([hand(-1)]); this.right = mesh([hand(1)]);
+    this.left = new THREE.Mesh(undefined, mat); this.right = new THREE.Mesh(undefined, mat);
+    this.spark = new THREE.Mesh(new THREE.OctahedronGeometry(0.026, 1), new THREE.MeshBasicMaterial());
+    this.rig.add(this.spark);
     this.guns.forEach((g) => this.rig.add(g.root));
     this.rig.add(this.left, this.right);
     this.flash = new THREE.Mesh(new THREE.PlaneGeometry(0.24, 0.24), new THREE.MeshBasicMaterial({ map: flashTexture(), transparent: true, blending: THREE.AdditiveBlending, depthWrite: false }));
@@ -110,9 +117,16 @@ export class ViewModel {
     this.flash.scale.setScalar([1, 0.7, 0.75, 1.3, 1.4][weapon] * (0.8 + Math.random() * 0.5));
   }
 
+  cast(): void { this.casting = CAST; }
   land(speed: number): void { this.dip.velocity -= Math.min(0.9, speed * 0.13); }
 
   update(p: Player, turnX: number, turnY: number, dt: number): void {
+    if (this.worn !== p.agent) {
+      this.worn = p.agent;
+      const [l, r] = (this.gloves[p.agent] ??= [hand(-1, GLOW[p.agent]), hand(1, GLOW[p.agent])]);
+      this.left.geometry = l; this.right.geometry = r;
+      this.spark.material.color.set(GLOW[p.agent]);
+    }
     const held = p.guns[p.slot], g = this.guns[held], w = WEAPONS[held];
     this.guns.forEach((x) => { x.root.visible = x === g; });
 
@@ -148,18 +162,34 @@ export class ViewModel {
       .lerp(MAG_HAND.copy(g.mag.position).add(MAG_GRIP), toMag)
       .lerp(SLIDE_HAND.set(-0.03, 0.045, 0.01 + this.slideBack * 0.03), toSlide);
     this.left.rotation.set(0, 0, toMag * 0.4);
+    // A skill: the off hand leaves the gun, opens forward with a spark in it, and comes back.
+    this.casting = Math.max(0, this.casting - dt);
+    const c = this.casting > 0 ? 1 - this.casting / CAST : 0, reach = curve(c, [[0, 0], [0.3, 1], [0.6, 1], [1, 0]]);
+    this.left.position.lerp(CAST_HAND.set(-0.29, 0.02, -0.14), reach);
+    this.left.rotation.x += reach * 0.9; this.left.rotation.z -= reach * 0.7;
+    this.rig.rotation.z -= reach * 0.1;
+    this.spark.visible = c > 0.05 && c < 0.62;
+    this.spark.position.copy(this.left.position).add(SPARK); this.spark.rotation.y += dt * 9;
+    this.spark.scale.setScalar(Math.max(0.01, curve(c, [[0.05, 0], [0.3, 1], [0.48, 1.3], [0.62, 0]])));
 
     this.flashLeft -= dt;
     this.flash.visible = this.flashLeft > 0;
     this.flash.position.copy(g.muzzle);
   }
 }
+const CAST = 0.5, CAST_HAND = new THREE.Vector3(), SPARK = new THREE.Vector3(0.035, 0.075, -0.03);
 const MAG_HAND = new THREE.Vector3(), MAG_GRIP = new THREE.Vector3(-0.012, -0.055, 0), SLIDE_HAND = new THREE.Vector3();
 
 type Mesher = (parts: THREE.BufferGeometry[]) => THREE.Mesh;
 /** Resting place of each gun, in WEAPONS order. */
 const HOME = [[0.15, -0.165, -0.36], [0.12, -0.13, -0.42], [0.14, -0.15, -0.38], [0.15, -0.165, -0.37], [0.15, -0.17, -0.34]];
 const BUILDERS: readonly ((mesh: Mesher) => Gun)[] = [rifle, pistol, smg, shotgun, sniper];
+
+/** Where hands go on a gun, relative to its own origin: x right, y up, z back. */
+export function gunHolds(weapon: number): { grip: THREE.Vector3; support: THREE.Vector3; mag: THREE.Vector3 } {
+  const g = BUILDERS[weapon]((parts) => { parts.forEach((p) => p.dispose()); return new THREE.Mesh(); });
+  return { grip: g.grip, support: g.support, mag: g.magHome.clone().add(MAG_GRIP) };
+}
 
 /** A whole gun as one geometry, for other players' hands and for guns on the ground. */
 export function gunGeometry(weapon: number): THREE.BufferGeometry {

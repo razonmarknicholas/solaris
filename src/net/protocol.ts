@@ -12,7 +12,7 @@ export interface Refusal { t: 'no'; why: string }
 
 /** x, y, z, vx, vz in cm; yaw, pitch in thousandths; crouch in percent; flags; weapon; then effects a teammate may see. */
 export type Row = [id: number, x: number, y: number, z: number, vx: number, vz: number, yaw: number, pitch: number, crouch: number, flags: number, weapon: number, fx?: [number, number, number, number, number]];
-export const FLAG = { grounded: 1, revealed: 2 } as const;
+export const FLAG = { grounded: 1, revealed: 2, using: 4 } as const;
 
 /** The slow-changing facts of a player. Money and gear are only ever sent to that player's own team. */
 export type Card = Partial<Pick<Player, 'name' | 'team' | 'agent' | 'kills' | 'deaths' | 'alive' | 'credits' | 'shield' | 'hp'> & { gun: number }>;

@@ -83,7 +83,7 @@ export class View {
   }
 
   private row(o: Player, mate: boolean): Row {
-    const flags = (o.grounded ? FLAG.grounded : 0) | (o.revealed > 0 ? FLAG.revealed : 0);
+    const flags = (o.grounded ? FLAG.grounded : 0) | (o.revealed > 0 ? FLAG.revealed : 0) | (o.using > 0 ? FLAG.using : 0);
     const r: Row = [this.id(o.id), cm(o.x), cm(o.y), cm(o.z), cm(o.vx), cm(o.vz), Math.round(o.yaw * 1000), Math.round(o.pitch * 1000), cm(o.crouch), flags, o.guns[o.slot]];
     if (mate && (o.blind || o.stun || o.dark || o.rush || o.regen)) r.push([o.blind, o.stun, o.dark, o.rush, o.regen].map((n) => Math.round(n * 10) / 10) as [number, number, number, number, number]);
     return r;

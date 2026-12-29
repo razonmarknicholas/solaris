@@ -1,4 +1,18 @@
-// All sound is synthesised here: click, body, weight and tail, mixed into one compressor.
+// Every sound is click, body, weight and tail, mixed into one compressor. Gun bodies are recordings; the rest is synthesised.
+import rifle1 from './sfx/rifle1.mp3';
+import rifle2 from './sfx/rifle2.mp3';
+import pistol1 from './sfx/pistol1.mp3';
+import pistol2 from './sfx/pistol2.mp3';
+import smg1 from './sfx/smg1.mp3';
+import smg2 from './sfx/smg2.mp3';
+import shotgun1 from './sfx/shotgun1.mp3';
+import shotgun2 from './sfx/shotgun2.mp3';
+import sniper1 from './sfx/sniper1.mp3';
+import sniper2 from './sfx/sniper2.mp3';
+
+/** Two takes per weapon, in WEAPONS order. */
+const TAKES = [[rifle1, rifle2], [pistol1, pistol2], [smg1, smg2], [shotgun1, shotgun2], [sniper1, sniper2]];
+
 export class Sound {
   private ctx: AudioContext | null = null;
   private out!: GainNode;
@@ -19,12 +33,51 @@ export class Sound {
       const d = this.noise.getChannelData(0);
       for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1;
       this.bus = this.out;
+      this.space(c);
+      void this.load(c);
       this.setVolume(this.level);
     }
     void this.ctx.resume();
   }
 
-  setVolume(v: number): void { this.level = v; if (this.ctx) this.out.gain.value = v * v; }
+  private takes: { buffer: AudioBuffer; from: number }[][] = [];
+  /** Until this finishes, or if a device cannot decode it, guns use the synthesised body. */
+  private async load(c: AudioContext): Promise<void> {
+    try {
+      this.takes = await Promise.all(TAKES.map((pair) => Promise.all(pair.map(async (bytes) => {
+        const buffer = await c.decodeAudioData(bytes.slice().buffer), d = buffer.getChannelData(0);
+        let i = 0; // encoders pad the start with silence, which would be felt as lag
+        while (i < d.length && Math.abs(d[i]) < 0.05) i++;
+        return { buffer, from: Math.max(0, i / buffer.sampleRate - 0.0005) };
+      }))));
+    } catch { this.takes = []; }
+  }
+  private lastTake = 0;
+
+  /** Stone walls answer back, and a little wind keeps silence from sounding broken. */
+  private space(c: AudioContext): void {
+    const len = Math.round(c.sampleRate * 0.9), ir = c.createBuffer(2, len, c.sampleRate);
+    for (let ch = 0; ch < 2; ch++) {
+      const d = ir.getChannelData(ch);
+      let low = 0;
+      for (let i = 0; i < len; i++) { const t = i / c.sampleRate; low += ((Math.random() * 2 - 1) - low) * Math.max(0.12, 0.6 - t); d[i] = low * Math.exp(-t * 6.5) * (t < 0.012 ? 0 : 1); }
+      for (const [at, g] of [[0.021, 0.8], [0.037, 0.55], [0.062, 0.45], [0.094, 0.3]]) d[Math.round((at + ch * 0.003) * c.sampleRate)] += g; // first walls
+    }
+    const room = c.createConvolver(), wet = c.createGain();
+    room.buffer = ir; wet.gain.value = 0.22;
+    this.out.connect(room).connect(wet).connect(c.destination);
+
+    const wind = c.createBufferSource(), f = c.createBiquadFilter(), g = c.createGain(), slow = c.createOscillator(), depth = c.createGain(), hush = c.createGain();
+    wind.buffer = this.noise; wind.loop = true; wind.playbackRate.value = 0.6;
+    f.type = 'bandpass'; f.frequency.value = 320; f.Q.value = 0.7; g.gain.value = 0.016;
+    slow.frequency.value = 0.09; depth.gain.value = 0.008; slow.connect(depth).connect(g.gain);
+    wind.connect(f).connect(g).connect(hush).connect(c.destination);
+    this.air = hush;
+    wind.start(); slow.start();
+  }
+  private air: GainNode | null = null;
+
+  setVolume(v: number): void { this.level = v; if (this.ctx) { this.out.gain.value = v * v; if (this.air) this.air.gain.value = v * v; } }
 
   /** Play whatever `make` plays as heard from a distance, off to one side (pan -1..1), dulled behind walls. */
   from(distance: number, pan: number, muffled: boolean, make: () => void): void {
@@ -75,6 +128,17 @@ export class Sound {
       [1, 'lowpass', 2600, 180, 0.24, 1.6, 120, 34, 0.22, 1.3, 0.6, 0.24],
       [1.2, 'lowpass', 6000, 260, 0.26, 1.6, 140, 30, 0.3, 1.4, 1.2, 0.3],
     ] as const)[weapon];
+    const c = this.ctx, take = this.takes[weapon]?.[(this.lastTake ^= 1)];
+    if (c && take) {
+      const src = c.createBufferSource(), g = c.createGain();
+      src.buffer = take.buffer; src.playbackRate.value = [1.06, 1.1, 1.18, 1, 0.94][weapon] * (0.98 + Math.random() * 0.04);
+      g.gain.value = [1.25, 1.1, 0.95, 1.5, 1.6][weapon];
+      src.connect(g).connect(this.bus);
+      src.start(0, take.from);
+      this.hiss('highpass', 5600, 3200, 0.01, click * 0.35);
+      this.tone('triangle', w0 * j, w1, wl, wg * 0.55);
+      return;
+    }
     this.hiss('highpass', 5600, 3200, 0.013, click);
     this.hiss(type, f0 * j, f1, bl, bg);
     this.tone('triangle', w0 * j, w1, wl, wg);
@@ -127,7 +191,8 @@ export class Sound {
   hurt(): void { this.hiss('lowpass', 900, 200, 0.1, 0.8); this.tone('sine', 140, 60, 0.12, 0.7); }
   explode(): void { this.hiss('lowpass', 2400, 60, 1.6, 1.6); this.tone('sine', 90, 28, 1.3, 1.4); this.hiss('highpass', 3000, 900, 0.25, 0.7); }
   chime(won: boolean): void { (won ? [523, 659, 784] : [392, 349, 262]).forEach((f, i) => this.tone('triangle', f, f, 0.5, 0.26, i * 0.13)); }
-  step(): void { this.hiss('lowpass', 520 + Math.random() * 200, 140, 0.07, 0.3); }
+  /** Heel, then sole, on stone. */
+  step(): void { const j = 0.85 + Math.random() * 0.3; this.hiss('bandpass', 1500 * j, 700, 0.022, 0.22, 0, 1.4); this.hiss('lowpass', 520 * j, 130, 0.075, 0.34, 0.006); this.tone('sine', 120 * j, 62, 0.05, 0.16); this.hiss('highpass', 2600 * j, 1900, 0.05, 0.035, 0.045); }
   jump(): void { this.hiss('bandpass', 500, 900, 0.09, 0.12); }
   land(speed: number): void { this.hiss('lowpass', 480, 90, 0.13, Math.min(0.8, speed * 0.1)); }
   dry(): void { this.hiss('bandpass', 3200, 2500, 0.03, 0.4, 0, 4); }

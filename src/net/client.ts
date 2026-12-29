@@ -126,7 +126,7 @@ export class NetGame {
       const turn = (n[6] - r[6]) / 1000;
       p.yaw = r[6] / 1000 + (turn - Math.PI * 2 * Math.round(turn / (Math.PI * 2))) * k;
       p.pitch = mix(7) / 1000; p.crouch = mix(8) / 100;
-      p.grounded = !!(r[9] & FLAG.grounded); p.revealed = r[9] & FLAG.revealed ? 1 : 0;
+      p.grounded = !!(r[9] & FLAG.grounded); p.revealed = r[9] & FLAG.revealed ? 1 : 0; p.using = r[9] & FLAG.using ? 1 : 0;
       // Which gun is in hand; the slot only matters for showing the right model.
       if (r[10] === 1) p.slot = 1; else { p.slot = 0; p.guns[0] = r[10]; }
       [p.blind, p.stun, p.dark, p.rush, p.regen] = r[11] ?? [0, 0, 0, 0, 0];

@@ -1,8 +1,8 @@
-// The ten players of a match as seen from outside. Head and torso follow the hitboxes, crouch included.
+// The other players of a match, the guns on the ground and the flare.
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { BODY, WEAPONS } from '../sim/rules.ts';
-import { AGENTS } from '../sim/agents.ts';
+import { Body } from './body.ts';
 import { cellAt } from '../sim/map.ts';
 import type { World } from '../sim/world.ts';
 import { blob } from './targets.ts';
@@ -12,7 +12,6 @@ import { gunGeometry } from './viewmodel.ts';
 const gunShapes = WEAPONS.map((_, i) => gunGeometry(i));
 
 const INK = '#20343a', BONE = '#f0e6d4';
-const HIP = 0.74;
 
 function paint(g: THREE.BufferGeometry, color: string): THREE.BufferGeometry {
   const out = g.index ? g.toNonIndexed() : g, c = new THREE.Color(color), n = out.attributes.position.count;
@@ -22,134 +21,55 @@ function paint(g: THREE.BufferGeometry, color: string): THREE.BufferGeometry {
   out.deleteAttribute('uv');
   return out;
 }
-const ball = (rx: number, ry: number, rz: number, x: number, y: number, z: number, c: string) =>
-  paint(new THREE.SphereGeometry(1, 18, 12).scale(rx, ry, rz).translate(x, y, z), c);
-const box = (w: number, h: number, d: number, x: number, y: number, z: number, c: string) => paint(new THREE.BoxGeometry(w, h, d).translate(x, y, z), c);
-function limb(a: [number, number, number], b: [number, number, number], r: number, c: string): THREE.BufferGeometry {
-  const p = new THREE.Vector3(...a), q = new THREE.Vector3(...b), d = q.clone().sub(p);
-  const g = new THREE.CapsuleGeometry(r, d.length(), 4, 10);
-  g.applyQuaternion(new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0), d.normalize()));
-  return paint(g.translate((a[0] + b[0]) / 2, (a[1] + b[1]) / 2, (a[2] + b[2]) / 2), c);
-}
-
-/** Origin at the hip; faces -z. */
-function torso(team: string): THREE.BufferGeometry {
-  return mergeGeometries([
-    ball(0.17, 0.11, 0.13, 0, 0.02, 0, INK),
-    ball(0.21, 0.27, 0.145, 0, 0.27, 0, BONE),
-    ball(0.225, 0.15, 0.165, 0, 0.34, -0.005, team),
-    box(0.24, 0.2, 0.08, 0, 0.3, 0.16, INK),
-    limb([0.215, 0.4, 0], [0.2, 0.2, -0.13], 0.05, team), limb([0.2, 0.2, -0.13], [0.07, 0.25, -0.3], 0.042, BONE),
-    limb([-0.215, 0.4, 0], [-0.17, 0.22, -0.2], 0.05, team), limb([-0.17, 0.22, -0.2], [0.03, 0.27, -0.46], 0.042, BONE),
-  ])!;
-}
-/** Origin at the head centre, the same sphere the bullets test. */
-function head(team: string, agent: number): THREE.BufferGeometry {
-  const r = BODY.headRadius;
-  return mergeGeometries([
-    // The head is all team colour: pale heads vanish against pale stone.
-    ball(r * 0.9, r * 0.98, r * 0.96, 0, 0, 0, team),
-    ball(r * 0.8, r * 0.36, r * 0.4, 0, 0.012, -r * 0.62, INK),
-    paint(new THREE.TorusGeometry(r * 0.93, 0.022, 8, 24).rotateY(Math.PI / 2).scale(1, 1.03, 1.0), BONE),
-    limb([0, -r * 0.8, 0], [0, -r * 1.25, 0.01], 0.055, INK),
-    ...crest(agent, r),
-  ])!;
-}
-/** Thin pieces only: nothing here is part of the hitbox, so nothing should look like a bigger head. */
-function crest(agent: number, r: number): THREE.BufferGeometry[] {
-  switch (agent) {
-    case 0: return [-1, 1].map((s) => paint(new THREE.ConeGeometry(0.035, 0.26, 8).rotateX(1.15).translate(s * r * 0.75, r * 0.55, r * 0.75), BONE)); // swept fins
-    case 1: return [paint(new THREE.TorusGeometry(r * 1.12, 0.014, 6, 28).translate(0, r * 0.25, r * 0.55), INK)]; // eclipse ring behind the head
-    case 2: return [ball(0.05, 0.05, 0.05, 0, r * 1.12, 0, BONE), paint(new THREE.CylinderGeometry(0.075, 0.1, 0.035, 12).translate(0, r * 0.93, 0), INK)]; // lamp
-    default: return [paint(new THREE.CylinderGeometry(0.008, 0.013, 0.34, 6).translate(r * 0.8, r * 0.95, 0.05), INK), ball(0.022, 0.022, 0.022, r * 0.8, r * 1.8, 0.05, BONE)]; // antenna
-  }
-}
-function leg(): THREE.BufferGeometry {
-  return mergeGeometries([limb([0, 0, 0], [0, -0.36, -0.03], 0.075, INK), limb([0, -0.36, -0.03], [0, -0.64, 0.01], 0.058, INK), box(0.11, 0.09, 0.23, 0, -HIP + 0.045, -0.035, BONE)])!;
-}
-
-type Lit = THREE.Mesh<THREE.BufferGeometry, THREE.MeshLambertMaterial>;
-interface Fighter { root: THREE.Group; gun: Lit; torso: Lit; head: Lit; legs: Lit[]; shadow: THREE.Mesh; mark: THREE.Sprite; flash: number; dead: number; axis: THREE.Vector3; stride: number; alive: boolean }
 
 export interface Pose { x: number; y: number; z: number; yaw: number; pitch: number }
+
+interface Fighter { body: Body; shadow: THREE.Mesh; mark: THREE.Sprite }
 
 export class Fighters {
   readonly group = new THREE.Group();
   private list = new Map<number, Fighter>();
 
   constructor(world: World, myTeam: number) {
-    // Colour means friend or foe to whoever is looking: teal is yours, orange is theirs.
-    const teams = ['#1f9195', '#ea5530'].map((c) => ({ torso: torso(c), heads: AGENTS.map((_, i) => head(c, i)) }));
-    const legs = leg(), disc = new THREE.CircleGeometry(0.42, 20).rotateX(-Math.PI / 2);
+    const disc = new THREE.CircleGeometry(0.42, 20).rotateX(-Math.PI / 2);
     const shade = new THREE.MeshBasicMaterial({ map: blob(), transparent: true, depthWrite: false });
     const mark = new THREE.SpriteMaterial({ map: arrow(), depthTest: false, transparent: true, sizeAttenuation: false });
     for (const p of world.players) {
       if (p.kind === 'human') continue;
-      const set = teams[p.team === myTeam ? 0 : 1];
-      const mat = new THREE.MeshLambertMaterial({ vertexColors: true, emissive: '#ffffff', emissiveIntensity: 0 });
-      const f: Fighter = {
-        root: new THREE.Group(), torso: new THREE.Mesh(set.torso, mat), head: new THREE.Mesh(set.heads[p.agent], mat), gun: new THREE.Mesh(gunShapes[1], mat),
-        legs: [new THREE.Mesh(legs, mat), new THREE.Mesh(legs, mat)], shadow: new THREE.Mesh(disc, shade), mark: new THREE.Sprite(mark),
-        flash: 0, dead: 0, axis: new THREE.Vector3(1, 0, 0), stride: 0, alive: true,
-      };
+      // Colour means friend or foe to whoever is looking: teal is yours, orange is theirs.
+      const f: Fighter = { body: new Body(p.team === myTeam ? 0 : 1, p.agent), shadow: new THREE.Mesh(disc, shade), mark: new THREE.Sprite(mark) };
       f.mark.scale.setScalar(0.026);
-      f.mark.visible = p.team === myTeam;
-      f.root.rotation.order = 'YXZ';
-      f.gun.position.set(0.07, 0.28, -0.24);
-      f.torso.add(f.gun);
-      f.root.add(f.torso, f.head, ...f.legs);
-      this.group.add(f.root, f.shadow, f.mark);
+      this.group.add(f.body.group, f.shadow, f.mark);
       this.list.set(p.id, f);
     }
   }
 
-  hit(id: number, dx: number, dz: number): void {
-    const f = this.list.get(id);
-    if (f) { f.flash = 1; f.axis.set(dz, 0, -dx).normalize(); }
+  /** Suits and guns are shared and stay; only what belongs to these players goes. */
+  dispose(): void {
+    const [any] = this.list.values();
+    if (any) { any.shadow.geometry.dispose(); const m = any.shadow.material as THREE.MeshBasicMaterial; m.map?.dispose(); m.dispose(); any.mark.material.map?.dispose(); any.mark.material.dispose(); }
+    for (const f of this.list.values()) f.body.dispose();
   }
+
+  hit(id: number, dx: number, dz: number, killed: boolean): void { this.list.get(id)?.body.hit(dx, dz, killed); }
+  fire(id: number, weapon: number): void { this.list.get(id)?.body.fire(weapon); }
+  reload(id: number, seconds: number): void { this.list.get(id)?.body.startReload(seconds); }
 
   /** `hide` is the player whose eyes the camera is using. */
   update(world: World, poses: readonly Pose[], myTeam: number, hide: number, dt: number): void {
+    const ground = (x: number, z: number) => floorAt(world, x, z) ?? 0;
     for (const p of world.players) {
       const f = this.list.get(p.id);
       if (!f) continue;
-      const pose = poses[p.id];
-      if (p.alive) f.dead = 0; else f.dead += dt;
-      f.flash = Math.max(0, f.flash - dt * 9);
-      f.torso.material.emissiveIntensity = f.flash * 0.5;
-      const shrink = Math.max(0, 1 - Math.max(0, f.dead - 2.2) / 0.4);
+      const o = poses[p.id];
       // Teammates can overlap, so do not draw one that the camera is inside of.
-      const inside = Math.hypot(pose.x - poses[hide].x, pose.z - poses[hide].z) < 0.6;
-      f.root.visible = !inside && shrink > 0.01;
-      f.shadow.visible = f.root.visible;
+      const inside = Math.hypot(o.x - poses[hide].x, o.z - poses[hide].z) < 0.6;
+      f.body.group.visible = !inside;
+      f.body.update({ ...o, vx: p.vx, vz: p.vz, crouch: p.crouch, grounded: p.grounded, alive: p.alive, using: p.using > 0, weapon: Math.max(0, p.guns[p.slot]) }, dt, ground);
+      f.shadow.visible = !inside && p.alive;
+      f.shadow.position.set(o.x, ground(o.x, o.z) + 0.012, o.z);
       f.mark.visible = p.alive && p.team === myTeam && p.id !== hide;
-
-      if (p.alive) f.gun.geometry = gunShapes[p.guns[p.slot]];
-      f.gun.visible = p.alive; // the dead leave theirs on the ground
-
-      const drop = (BODY.eyeStand - BODY.eyeCrouch) * p.crouch, hip = HIP - drop;
-      const vx = p.vx * Math.cos(pose.yaw) - p.vz * Math.sin(pose.yaw), fwd = -p.vx * Math.sin(pose.yaw) - p.vz * Math.cos(pose.yaw);
-      const speed = p.alive ? Math.hypot(vx, fwd) : 0;
-      f.stride += speed * dt * 3.3;
-      f.torso.position.y = hip; f.torso.rotation.x = p.alive ? pose.pitch * 0.45 : 0;
-      f.head.position.y = BODY.eyeStand + BODY.headAboveEye - drop; f.head.rotation.x = p.alive ? pose.pitch * 0.7 : 0.3;
-      f.legs.forEach((l, i) => {
-        const swing = Math.sin(f.stride + i * Math.PI) * Math.min(1, speed / 3) * 0.6;
-        l.position.set(i ? 0.09 : -0.09, hip, 0);
-        l.scale.y = hip / HIP;
-        l.rotation.x = -swing * Math.sign(fwd || 1) * Math.min(1, Math.abs(fwd) / 1.5);
-        l.rotation.z = swing * Math.min(1, Math.abs(vx) / 3) * 0.6;
-      });
-      f.root.position.set(pose.x, pose.y, pose.z);
-      f.root.scale.setScalar(Math.max(0.001, shrink));
-      f.root.rotation.set(0, pose.yaw, 0);
-      if (f.dead > 0) {
-        const fall = Math.min(1, f.dead / 0.42) ** 2 * 1.5;
-        f.root.quaternion.premultiply(TIP.setFromAxisAngle(f.axis, fall));
-        f.root.position.y += 0.14 * Math.min(1, f.dead / 0.42);
-      }
-      f.shadow.position.set(pose.x, pose.y + 0.012, pose.z);
-      f.mark.position.set(pose.x, pose.y + 2.05 - drop, pose.z);
+      f.mark.position.set(o.x, o.y + 2.05 - (BODY.eyeStand - BODY.eyeCrouch) * p.crouch, o.z);
     }
   }
 }
@@ -178,7 +98,6 @@ export class GroundGuns {
     });
   }
 }
-const TIP = new THREE.Quaternion();
 
 function arrow(): THREE.Texture {
   const c = document.createElement('canvas');

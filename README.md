@@ -79,7 +79,7 @@ Isang puntos sa bawat kill, kamatayan, tanim at defuse. Kung ano ang humaharang 
 
 Letra-letrang grid ang mapa sa `src/sim/map.ts`; iisa ang gamit ng banggaan, bala, bots, minimap at itsura. Ang `src/client/mapmesh.ts` ang gumagawa ng 3D at nagbe-bake ng ilaw pagbukas ng laro.
 
-Galing sa [Poly Haven](https://polyhaven.com) (CC0) ang mga texture: `large_grey_tiles`, `stone_block_wall`, `plastered_wall_04`, `weathered_planks`, `blue_metal_plate`. Pinroseso ng `scripts/make-textures.py`. Sariling code ang lahat ng modelo at tunog. Font: Saira Semi Condensed (OFL).
+Galing sa [Poly Haven](https://polyhaven.com) (CC0) ang mga texture: `large_grey_tiles`, `stone_block_wall`, `plastered_wall_04`, `weathered_planks`, `blue_metal_plate`. Pinroseso ng `scripts/make-textures.py`. Galing sa [The Free Firearm Sound Library](https://opengameart.org/content/the-free-firearm-sound-library) (CC0) ang putok ng mga baril, hiniwa ng `scripts/make-gunshots.py`. Sariling code ang lahat ng modelo, galaw, icon at ibang tunog. Font: Saira Semi Condensed (OFL).
 
 ## Mga pinal na desisyon
 
@@ -101,5 +101,5 @@ Hindi nito mapipigilan ang aimbot: totoong pindot at tingin pa rin ang ipinapada
 - [x] 6. Unang mapa: Aphelion (kailangan pa ng playtest ng totoong players)
 - [x] 7. Agents: Comet, Umbra, Beacon, Lance
 - [x] 8. Bots: nagpaplano, bumibili at gumagamit ng skills, tatlong antas
-- [ ] 9. Art, tunog, animation
+- [x] 9. Art, tunog, animation (kailangan pa ng sukat sa totoong phone)
 - [ ] 10. Hotspot mode, accounts, matchmaking, ranked, anti-cheat

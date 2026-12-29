@@ -80,7 +80,11 @@ body:not(.match) #credits{display:none}
 #skills{position:absolute;left:50%;bottom:16px;translate:-50%;display:flex;gap:6px}
 .touch #skills{display:none}
 #skills div{width:92px;background:#14282ec7;padding:7px 8px 8px;text-align:center;line-height:1.15;opacity:.55}
-#skills b{display:block;font-size:22px;font-weight:600}
+svg{fill:none;stroke:currentColor;stroke-width:2;stroke-linejoin:round;stroke-linecap:round}
+#skills div{position:relative}#skills b{position:absolute;left:8px;top:7px;font-size:16px;font-weight:600}
+#skills svg{display:block;width:30px;height:30px;margin:2px auto 3px}
+#pad svg{display:block;width:24px;height:24px;margin:0 auto 1px}
+#kit svg{width:20px;height:20px;vertical-align:-5px;margin-right:7px}
 #skills span{display:block;font-size:14px;white-space:nowrap}
 #skills small{display:block;font-size:13px;opacity:.85;font-variant-numeric:tabular-nums}
 #skills .can{opacity:1;box-shadow:inset 0 4px var(--hot)}
@@ -93,7 +97,7 @@ body:not(.match) #credits{display:none}
 #agents{grid-template-columns:96px repeat(4,1fr)}
 #agents label{font-size:15px}
 #kit{margin:0 0 10px;font-size:15px;line-height:1.45}
-#kit div{display:grid;grid-template-columns:96px 1fr;}
+#kit div{display:grid;grid-template-columns:136px 1fr;margin-bottom:5px}
 #kit dt{font-weight:600}#kit dd{margin:0;opacity:.9}
 #other{font-size:14px;opacity:.8;margin-top:4px;white-space:pre}#other:empty{display:none}
 #tip{position:absolute;left:50%;top:72%;translate:-50%;background:#14282ec7;padding:6px 14px;white-space:nowrap}
@@ -126,7 +130,7 @@ body:not(.match) #credits{display:none}
 #mag{font-size:20px;opacity:.85}
 #note{position:absolute;right:0;bottom:calc(100% + 6px);padding:6px 14px;background:#14282ec7;font-size:15px;color:#ffc4b2}
 #note:empty{display:none}
-#menu{position:fixed;inset:0;display:flex;align-items:center;overflow:auto;background:linear-gradient(90deg,#14282ef5 0,#14282ee0 min(400px,60%),#14282e00 min(860px,120%))}
+#menu{position:fixed;inset:0;display:flex;align-items:center;overflow:auto;background:linear-gradient(90deg,#14282ef5 0,#14282ee0 min(400px,48%),#14282e00 min(760px,74%))}
 .playing #menu{display:none}
 #panel{width:min(400px,100%);margin:auto 0;padding:24px 28px 24px clamp(20px,5vw,64px);box-sizing:content-box}
 h1{margin:0;font-size:clamp(44px,9vh,76px);line-height:.95;font-weight:600;letter-spacing:-.02em}
@@ -172,7 +176,7 @@ fieldset label:has(:focus-visible){outline:2px solid var(--bone);outline-offset:
 #pad button:active,#pad button.on{background:#fffd;color:var(--ink)}
 #pad #t-fire{right:96px;bottom:92px;width:84px;height:84px;font-size:17px;background:#ff623899;border-color:#fff}
 #t-jump{right:24px;bottom:150px}#t-crouch{right:24px;bottom:78px}#t-reload{right:196px;bottom:84px}#t-swap{right:186px;bottom:158px}
-#pad :is(#t-q,#t-e,#t-x){width:62px;height:62px;opacity:.45;font-size:12px;line-height:1.1}#pad :is(#t-q,#t-e,#t-x).can{opacity:1;background:#14282eb0;border-color:var(--hot)}#pad :is(#t-q,#t-e,#t-x).armed{background:var(--bone);color:var(--ink)}
+#pad :is(#t-q,#t-e,#t-x){width:64px;height:64px;opacity:.45;font-size:11px;line-height:1}#pad :is(#t-q,#t-e,#t-x).can{opacity:1;background:#14282eb0;border-color:var(--hot)}#pad :is(#t-q,#t-e,#t-x).armed{background:var(--bone);color:var(--ink)}
 #t-q{right:272px;bottom:22px}#t-e{right:264px;bottom:94px}#t-x{right:250px;bottom:166px}
 #pad #t-use{display:none;right:104px;bottom:190px;width:66px;height:66px;background:var(--bone);color:var(--ink)}.match #pad #t-use.can,#pad :is(#t-scope,#t-shop).can{display:block}
 #pad :is(#t-scope,#t-shop){display:none}#t-scope{right:24px;bottom:222px}#pad #t-shop{right:72px;top:12px;width:48px;height:48px;background:var(--bone);color:var(--ink)}
@@ -197,9 +201,9 @@ fieldset label:has(:focus-visible){outline:2px solid var(--bone);outline-offset:
     <button id="t-crouch" data-act="crouch">Crouch</button>
     <button id="t-reload" data-act="reload">Reload</button>
     <button id="t-swap" data-act="swap">Swap</button>
-    <button id="t-q" data-act="skill1"></button>
-    <button id="t-e" data-act="skill2"></button>
-    <button id="t-x" data-act="skill3"></button>
+    <button id="t-q" data-act="skill1"><i></i><span></span></button>
+    <button id="t-e" data-act="skill2"><i></i><span></span></button>
+    <button id="t-x" data-act="skill3"><i></i><span></span></button>
     <button id="t-use" data-act="use">Use</button>
     <button id="t-scope" data-act="scope">Scope</button>
     <button id="t-shop" data-act="shop">Buy</button>
@@ -217,7 +221,7 @@ fieldset label:has(:focus-visible){outline:2px solid var(--bone);outline-offset:
   <div id="banner"><div id="b-title"></div><div id="b-line"></div></div>
   <div id="tip"></div><div id="bar"><div id="fill"></div></div>
   <div id="life">Health<div><b id="hp"></b><span id="armour"></span></div><div id="credits"></div></div><div id="scores"></div>
-  <div id="skills"><div id="k-q"><b>Q</b><span></span><small></small></div><div id="k-e"><b>E</b><span></span><small></small></div><div id="k-x"><b>X</b><span></span><small></small></div></div>
+  <div id="skills"><div id="k-q"><b>Q</b><i></i><span></span><small></small></div><div id="k-e"><b>E</b><i></i><span></span><small></small></div><div id="k-x"><b>X</b><i></i><span></span><small></small></div></div>
   <div id="arms"><div id="note"></div><div id="gun"></div><span id="ammo"></span> <span id="mag"></span><div id="other"></div></div>
 </div>
 <section id="shop" aria-label="Shop">

@@ -10,9 +10,11 @@ import { AGENTS, ULT_COST } from '../sim/agents.ts';
 import { ready, skillOf } from '../sim/skills.ts';
 import { budget, canShop, dropNear, owns, priceOf } from '../sim/shop.ts';
 import { Sound } from './audio.ts';
+import { Body, useCoarseBodies } from './body.ts';
 import { Effects } from './effects.ts';
 import { Fighters, Flare, GroundGuns } from './fighters.ts';
 import type { Pose } from './fighters.ts';
+import { icon } from './icons.ts';
 import { Input } from './input.ts';
 import { buildMapMesh, buildMarkings, buildSky, SUN } from './mapmesh.ts';
 import { Minimap } from './minimap.ts';
@@ -87,7 +89,8 @@ function dispose(o: THREE.Object3D): void {
 
 function startGame(mode: 'match' | 'range' | 'online'): void {
   if (mode !== 'online') { online?.leave(); online = null; net = null; }
-  for (const old of [targets, fighters]) if (old) { scene.remove(old.group); dispose(old.group); }
+  if (targets) { scene.remove(targets.group); dispose(targets.group); }
+  if (fighters) { scene.remove(fighters.group); fighters.dispose(); }
   if (arena) scene.remove(arena.group);
   targets = null; fighters = null;
   world = mode === 'online' ? (net = new NetGame()).world : mode === 'match' ? createMatch(APHELION, { seed: (Math.random() * 2 ** 32) >>> 0, skill: settings.skill, agent: settings.agent }) : createWorld(RANGE);
@@ -108,14 +111,36 @@ function startGame(mode: 'match' | 'range' | 'online'): void {
 
 /** Rebuild the models after someone joined with another agent. */
 function recast(): void {
-  if (fighters) { scene.remove(fighters.group); dispose(fighters.group); }
+  if (fighters) { scene.remove(fighters.group); fighters.dispose(); }
   scene.add((fighters = new Fighters(world, me.team)).group);
 }
 const poseOf = (p: Player): Pose => ({ x: p.x, y: p.y, z: p.z, yaw: p.yaw, pitch: p.pitch });
 
+/** The chosen agent, standing on the map behind the main menu. */
+let model: Body | null = null, modelOf = -1;
+const STAGE = { x: 21, z: 24, yaw: 1.0 };
+function showcase(on: boolean, dt: number): void {
+  if (model) model.group.visible = on;
+  if (!on) return;
+  if (modelOf !== settings.agent) {
+    if (model) { scene.remove(model.group); model.dispose(); }
+    model = new Body(0, settings.agent); modelOf = settings.agent;
+    scene.add(model.group);
+  }
+  const { x, z, yaw } = STAGE, t = performance.now() / 1000;
+  camera.position.set(x, 1.32, z); camera.rotation.set(0.02, yaw + Math.sin(t * 0.2) * 0.012, 0);
+  camera.updateMatrixWorld();
+  // Right of the panel, whatever the shape of the screen.
+  const far = 2.7, edge = $('panel').getBoundingClientRect().right / innerWidth, right = edge > 0.8 ? 0 : edge * Math.tan(camera.fov * Math.PI / 360) * camera.aspect * far * 0.96;
+  const px = x - Math.sin(yaw) * far + Math.cos(yaw) * right, pz = z - Math.cos(yaw) * far - Math.sin(yaw) * right;
+  model!.update({ x: px, y: 0, z: pz, yaw: yaw + Math.PI + 0.45 + Math.sin(t * 0.35) * 0.12, pitch: -0.16 + Math.sin(t * 0.5) * 0.03, vx: 0, vz: 0, crouch: 0, grounded: true, alive: true, using: false, weapon: [2, 0, 3, 4][settings.agent] }, dt, () => 0);
+}
+
 // --- settings and resolution ------------------------------------------------------------------
 
 let scale = 1;
+/** Resizing wipes the canvas, so it waits for the start of the next frame, which then draws over it. */
+let resized = false;
 function resize(): void {
   const w = innerWidth, h = innerHeight;
   renderer.setPixelRatio(Math.min(devicePixelRatio, QUALITY[settings.quality].ratio) * scale);
@@ -123,7 +148,7 @@ function resize(): void {
   camera.aspect = gun.camera.aspect = w / h;
   camera.updateProjectionMatrix(); gun.camera.updateProjectionMatrix();
 }
-addEventListener('resize', resize);
+addEventListener('resize', () => { resized = true; });
 
 function applySettings(): void {
   input.sensitivity = settings.sensitivity;
@@ -131,7 +156,8 @@ function applySettings(): void {
   effects.density = QUALITY[settings.quality].density;
   $('sens-out').textContent = settings.sensitivity.toFixed(2);
   $('vol-out').textContent = `${Math.round(settings.volume * 100)}%`;
-  scale = 1; fpsBefore = 0; resize();
+  scale = 1; fpsBefore = 0; resized = true;
+  if (useCoarseBodies(settings.quality === 'low')) { modelOf = -1; if (fighters) recast(); }
   try { localStorage.setItem('solaris.settings', JSON.stringify(settings)); } catch { /* see above */ }
 }
 const sens = $<HTMLInputElement>('sens'), vol = $<HTMLInputElement>('vol');
@@ -154,7 +180,7 @@ AGENTS.forEach((a, i) => {
 function drawKit(): void {
   const a = AGENTS[settings.agent];
   $('kit').innerHTML = `<div><dt>Role</dt><dd>${a.role}${world?.match && document.body.classList.contains('paused') ? ', from your next game' : ''}</dd></div>` +
-    a.skills.map((s, i) => `<div><dt>${'QEX'[i]}  ${s.name}</dt><dd>${s.about}</dd></div>`).join('');
+    a.skills.map((s, i) => `<div><dt>${icon(s.kind)}${'QEX'[i]}  ${s.name}</dt><dd>${s.about}</dd></div>`).join('');
 }
 // Switching agents mid-match would be unfair, so it waits. The range is free to experiment.
 radios('agent', String(settings.agent), (v) => { settings.agent = Number(v); if (world && !world.match) me.agent = settings.agent; drawKit(); });
@@ -319,7 +345,8 @@ function hud(dt: number): void {
     const k = 'qex'[slot - 1], can = ready(world, me, slot), s = skillOf(me, slot);
     const state = slot === 3 ? (me.ult >= ULT_COST ? 'Ready' : `${me.ult} of ${ULT_COST}`) : me.charges[slot - 1] ? 'Ready' : slot === 2 ? 'Buy' : 'Used';
     text(`k-${k}`, s.name, '#k-' + k + ' span'); text(`k-${k}-s`, state, '#k-' + k + ' small');
-    text(`t-${k}`, slot === 3 && me.ult < ULT_COST ? `${s.name} ${me.ult}/${ULT_COST}` : s.name);
+    text(`t-${k}`, slot === 3 && me.ult < ULT_COST ? `${me.ult} of ${ULT_COST}` : s.name, `#t-${k} span`);
+    if (shown.get(`i-${k}`) !== s.kind) { shown.set(`i-${k}`, s.kind); for (const id of ['k', 't']) document.querySelector(`#${id}-${k} i`)!.innerHTML = icon(s.kind); }
     for (const id of [`k-${k}`, `t-${k}`]) { toggle(id, 'can', can); toggle(id, 'armed', input.armed === slot); }
   });
   const v = world.players[watching];
@@ -449,7 +476,7 @@ function handle(e: Heard, predicted = false): void {
       return;
     case 'cast': {
       const p = world.players[e.by];
-      if (e.by === ME) sound.skill(e.kind); else heard(e.ox ?? p.x, e.oz ?? p.z, () => sound.skill(e.kind));
+      if (e.by === ME) { sound.skill(e.kind); gun.cast(); } else heard(e.ox ?? p.x, e.oz ?? p.z, () => sound.skill(e.kind));
       if (e.kind === 'eclipse' && p.team !== me.team) announce('Eclipse', 'You can only see a few metres', 'bad');
       return;
     }
@@ -463,7 +490,7 @@ function handle(e: Heard, predicted = false): void {
   const play = (make: () => void) => { if (mine) make(); else heard(e.ox ?? p.x, e.oz ?? p.z, make); };
   switch (e.type) {
     case 'planting': case 'defusing': play(() => sound.planting()); break;
-    case 'reload': play(() => sound.reload(weaponOf(p).reload)); break;
+    case 'reload': fighters?.reload(e.by, weaponOf(p).reload); play(() => sound.reload(weaponOf(p).reload)); break;
     case 'step': play(() => sound.step()); break;
     case 'land': play(() => sound.land(e.speed)); if (mine) gun.land(e.speed); break;
     case 'jump': if (mine) sound.jump(); break;
@@ -483,7 +510,7 @@ function shot(e: Extract<Heard, { type: 'shot' }>, predicted: boolean): void {
   } else {
     const p = world.players[e.by];
     const x = e.ox ?? p.x, z = e.oz ?? p.z;
-    if (e.pellet === 0) heard(x, z, () => sound.shot(e.weapon));
+    if (e.pellet === 0) { heard(x, z, () => sound.shot(e.weapon)); fighters?.fire(e.by, e.weapon); }
     muzzle.set(x, Math.max(0, p.y) + eyeHeight(p) - 0.35, z).addScaledVector(shotDir, 0.8);
   }
   effects.tracer(muzzle, at);
@@ -493,7 +520,7 @@ function shot(e: Extract<Heard, { type: 'shot' }>, predicted: boolean): void {
 function hit(e: Extract<Heard, { type: 'hit' }>): void {
   const head = e.zone === 'head', by = world.players[e.by], victim = world.players[e.target], bullet = WEAPONS.some((w) => w.name === e.cause);
   targets?.hit(e.target, e.killed, shotDir.x, shotDir.z);
-  fighters?.hit(e.target, shotDir.x, shotDir.z);
+  fighters?.hit(e.target, shotDir.x, shotDir.z, e.killed);
   if (e.target !== ME) effects.burst(at.set(e.x, e.y, e.z), dir.copy(shotDir).negate(), head ? 16 : 8, head ? '#ff6a3c' : '#fff1da', 2.8);
   if (e.target === ME) {
     sound.hurt();
@@ -572,6 +599,7 @@ function chooseView(): void {
 const mixAngle = (a: number, b: number, k: number) => a + (b - a - Math.PI * 2 * Math.round((b - a) / (Math.PI * 2))) * k;
 
 function frame(now: number): void {
+  if (resized) { resized = false; resize(); }
   requestAnimationFrame(frame);
   const real = (now - last) / 1000, dt = Math.min(net ? 0.25 : 0.1, real);
   last = now;
@@ -606,13 +634,17 @@ function frame(now: number): void {
   input.current = me.slot;
   camera.updateMatrixWorld();
 
+  const menu = !playing && !document.body.classList.contains('paused');
+  showcase(menu, dt);
   const animate = playing ? dt : 0;
   if (targets) for (const p of world.players) if (p.id) targets.update(p, poses[p.id].x, poses[p.id].y, poses[p.id].z, animate);
+  if (fighters) fighters.group.visible = !menu;
+  flare.group.visible = !menu;
   fighters?.update(world, poses, me.team, watching, animate);
   if (flare.update(world, animate)) heard(world.match!.flare.x, world.match!.flare.z, () => sound.beep());
   ground.update(world);
   fx.update(world, poses, me.team, v, camera, input.armed, input.yaw, input.pitch, animate);
-  arena.fences.visible = world.match?.phase === 'prep';
+  arena.fences.visible = world.match?.phase === 'prep' && !menu;
   if (playing) {
     effects.update(dt);
     gun.update(me, input.yaw - lastYaw, input.pitch - lastPitch, dt);
@@ -623,7 +655,7 @@ function frame(now: number): void {
 
   renderer.clear();
   renderer.render(scene, camera);
-  if (me.alive && me.scope < 0.6) { renderer.clearDepth(); renderer.render(gun.scene, gun.camera); }
+  if (me.alive && me.scope < 0.6 && !menu) { renderer.clearDepth(); renderer.render(gun.scene, gun.camera); }
   if (playing) watchFps(real);
 }
 
@@ -640,10 +672,12 @@ function watchFps(real: number): void {
   if (fpsBefore && fps < fpsBefore * 1.08) { // fewer pixels did not help, so give the sharpness back
     scale = 1; fpsBefore = -1;
   } else { fpsBefore = fps; scale *= 0.8; }
-  resize();
+  resized = true;
 }
 
 touchMode();
+useCoarseBodies(settings.quality === 'low');
+resize();
 startGame('match');
 drawKit();
 $('line').textContent = DEFAULT_LINE;
@@ -653,5 +687,5 @@ requestAnimationFrame(frame);
 
 if (location.search.includes('debug')) {
   console.log(`map baked in ${Math.round(bakeTime)} ms`);
-  Object.assign(window, { solaris: { get world() { return world; }, get net() { return net; }, get online() { return online; }, input, renderer, stats, MOVE, cellAt, get watching() { return watching; } } });
+  Object.assign(window, { solaris: { get world() { return world; }, get net() { return net; }, get online() { return online; }, input, renderer, sound, gun, stats, MOVE, cellAt, get watching() { return watching; } } });
 }
