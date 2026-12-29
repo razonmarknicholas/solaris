@@ -280,11 +280,11 @@ for ob in bpy.data.objects:
     if ob.type == 'MESH':
         dg = ob.evaluated_get(bpy.context.evaluated_depsgraph_get()); tris += sum(len(p.vertices) - 2 for p in dg.data.polygons)
 print('triangles', tris)
-bpy.ops.wm.save_as_mainfile(filepath=str(OUT / 'pistol.blend'))
 # Put the parts back together and write a .glb: one node per part, so a game or another tool can move the slide, magazine and trigger.
 for o in bpy.data.objects:
     d = APART.get(o.name.split('.')[0])
     if d and o.type == 'MESH': o.location = (o.location.x - d[0], o.location.y - d[1], o.location.z - d[2])
 for o in bpy.data.objects: o.select_set(o.type == 'MESH')
+bpy.ops.wm.save_as_mainfile(filepath=str(OUT / 'pistol.blend'))
 bpy.ops.export_scene.gltf(filepath=str(OUT / 'pistol.glb'), export_format='GLB', use_selection=True, export_apply=True, export_yup=True)
 print('glb', (OUT / 'pistol.glb').stat().st_size // 1024, 'KB')
