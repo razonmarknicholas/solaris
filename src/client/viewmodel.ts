@@ -4,7 +4,7 @@ import { MOVE, WEAPONS } from '../sim/rules.ts';
 import { GLOW } from './palette.ts';
 import type { GameMap } from '../sim/map.ts';
 import type { Player } from '../sim/world.ts';
-import { HOLDS, KIND, Probe, modelMaterial, part } from './models.ts';
+import { HOLDS, KIND, Probe, modelMaterial, part, personMaterial } from './models.ts';
 
 interface Gun { root: THREE.Group; mag: THREE.Object3D; slide: THREE.Object3D }
 
@@ -36,7 +36,7 @@ export class ViewModel {
   readonly scene = new THREE.Scene();
   readonly camera = new THREE.PerspectiveCamera(56, 1, 0.01, 5);
   private guns: Gun[];
-  private left: THREE.Mesh; private right: THREE.Mesh;
+  private left: THREE.Mesh<THREE.BufferGeometry, THREE.ShaderMaterial>; private right: THREE.Mesh<THREE.BufferGeometry, THREE.ShaderMaterial>; private skins: THREE.ShaderMaterial[] = [];
   private worn = -1; private mat = modelMaterial('#1f9195', GLOW[0], true); private probe = new Probe();
   private casting = 0; private spark: THREE.Mesh<THREE.BufferGeometry, THREE.MeshBasicMaterial>;
   private rig = new THREE.Group();
@@ -48,7 +48,8 @@ export class ViewModel {
   constructor() {
     const mesh = (name: string) => new THREE.Mesh(part(name), this.mat);
     this.guns = WEAPONS.map((_, i) => { const g = { root: new THREE.Group(), mag: mesh(`gun${i}-mag`), slide: mesh(`gun${i}-slide`) }; g.root.add(mesh(`gun${i}-body`), g.mag, g.slide); return g; });
-    this.left = mesh('arm'); this.right = mesh('arm');
+    this.left = new THREE.Mesh(part('arm0'), personMaterial(0, '#fff', true)); this.right = new THREE.Mesh(part('arm0'), this.left.material);
+    this.left.rotation.order = this.right.rotation.order = 'YXZ';
     this.left.scale.x = -1;
     this.spark = new THREE.Mesh(new THREE.OctahedronGeometry(0.026, 1), new THREE.MeshBasicMaterial());
     this.rig.add(this.spark);
@@ -78,6 +79,7 @@ export class ViewModel {
   light(map: GameMap, eye: THREE.Camera, dt: number): void {
     this.probe.update(map, eye.position.x, eye.position.y - 1.3, eye.position.z, dt);
     (this.mat.uniforms.probe.value as THREE.Vector2).set(this.probe.seen, this.probe.sky);
+    this.left.material.uniforms.probe = this.mat.uniforms.probe;
     this.scene.quaternion.copy(eye.quaternion); this.camera.quaternion.copy(eye.quaternion);
   }
 
@@ -86,6 +88,8 @@ export class ViewModel {
       this.worn = p.agent;
       (this.mat.uniforms.tint.value as THREE.Color[])[KIND.glow].set(GLOW[p.agent]);
       this.spark.material.color.set(GLOW[p.agent]);
+      this.left.geometry = this.right.geometry = part(`arm${p.agent}`);
+      this.left.material = this.right.material = this.skins[p.agent] ??= personMaterial(p.agent, '#fff', true);
     }
     const held = p.guns[p.slot], g = this.guns[held], w = WEAPONS[held], h = HOLDS[held];
     this.guns.forEach((x) => { x.root.visible = x === g; });

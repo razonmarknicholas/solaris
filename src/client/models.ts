@@ -1,4 +1,4 @@
-// The sculpted agents, hands and guns made by scripts/bake/models.py, and the material that lights them like the map.
+// The agents from scripts/bake/people.py and the guns from scripts/bake/models.py, and the material that lights them like the map.
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { raycastMap } from '../sim/map.ts';
@@ -6,6 +6,20 @@ import type { GameMap } from '../sim/map.ts';
 import { LIGHT_GLSL, SUN, sunlight } from './mapmesh.ts';
 import modelBytes from './gen/models.bin';
 import modelTable from './gen/models.json';
+import peopleBytes from './gen/people.bin';
+import peopleTable from './gen/people.json';
+import c0 from './gen/agent-0.webp';
+import c1 from './gen/agent-1.webp';
+import c2 from './gen/agent-2.webp';
+import c3 from './gen/agent-3.webp';
+import n0 from './gen/agent-0n.webp';
+import n1 from './gen/agent-1n.webp';
+import n2 from './gen/agent-2n.webp';
+import n3 from './gen/agent-3n.webp';
+import m0 from './gen/agent-0m.webp';
+import m1 from './gen/agent-1m.webp';
+import m2 from './gen/agent-2m.webp';
+import m3 from './gen/agent-3m.webp';
 
 /** Colour, roughness, metal and weave of each material, in the order of MATERIALS in models.py. */
 export const KIND = { team: 0, cloth: 1, dark: 2, pale: 3, armour: 4, boot: 5, glove: 6, glow: 7, visor: 8, steel: 9, polymer: 10, hot: 11, ink: 12, sleeve: 13 } as const;
@@ -19,25 +33,102 @@ const cache = new Map<string, THREE.BufferGeometry>();
 export function part(name: string): THREE.BufferGeometry {
   let g = cache.get(name);
   if (g) return g;
+  if (name in peopleTable) { cache.set(name, g = person(name)); return g; }
   const m = (modelTable as Record<string, { scale: number; at: number; vertices: number; index: number }>)[name], n = m.vertices, k = m.scale / 32767;
   const d = new DataView(modelBytes.buffer, modelBytes.byteOffset + m.at, n * 16 + m.index * 2);
-  const position = new Float32Array(n * 3), normal = new Int8Array(n * 3), look = new Uint8Array(n * 2), bone = new Uint8Array(n * 4), weight = new Uint8Array(n * 4), index = new Uint16Array(m.index);
+  const position = new Float32Array(n * 3), normal = new Int8Array(n * 3), look = new Uint8Array(n * 2), index = new Uint16Array(m.index);
   for (let i = 0; i < n; i++) {
     const o = i * 16;
     for (let a = 0; a < 3; a++) { position[i * 3 + a] = d.getInt16(o + a * 2, true) * k; normal[i * 3 + a] = d.getInt8(o + 6 + a); }
     look[i * 2] = d.getUint8(o + 9); look[i * 2 + 1] = d.getUint8(o + 10);
-    bone[i * 4] = d.getUint8(o + 11); bone[i * 4 + 1] = d.getUint8(o + 12);
-    weight[i * 4] = d.getUint8(o + 13); weight[i * 4 + 1] = 255 - weight[i * 4];
   }
   for (let i = 0; i < m.index; i++) index[i] = d.getUint16(n * 16 + i * 2, true);
   g = new THREE.BufferGeometry();
   g.setAttribute('position', new THREE.BufferAttribute(position, 3));
   g.setAttribute('normal', new THREE.BufferAttribute(normal, 3, true));
   g.setAttribute('look', new THREE.BufferAttribute(look, 2));
-  if (name.startsWith('agent')) { g.setAttribute('skinIndex', new THREE.BufferAttribute(bone, 4)); g.setAttribute('skinWeight', new THREE.BufferAttribute(weight, 4, true)); }
   g.setIndex(new THREE.BufferAttribute(index, 1));
   cache.set(name, g);
   return g;
+}
+
+interface PersonPart { scale: number; at: number; vertices: number; index: number; turn?: number[] }
+/** An agent (bent by bones) or an agent's arm (stiff), from scripts/bake/people.py. */
+function person(name: string): THREE.BufferGeometry {
+  const m = (peopleTable as Record<string, PersonPart>)[name], n = m.vertices, k = m.scale / 32767, d = new DataView(peopleBytes.buffer, peopleBytes.byteOffset + m.at, n * 16 + m.index * 2);
+  const position = new Float32Array(n * 3), normal = new Int8Array(n * 3), uv = new Uint16Array(n * 2), bone = new Uint8Array(n * 4), weight = new Uint8Array(n * 4), index = new Uint16Array(m.index);
+  for (let i = 0; i < n; i++) {
+    const o = i * 16;
+    for (let a = 0; a < 3; a++) { position[i * 3 + a] = d.getInt16(o + a * 2, true) * k; normal[i * 3 + a] = d.getInt8(o + 6 + a); }
+    weight[i * 4] = d.getUint8(o + 9); weight[i * 4 + 1] = 255 - weight[i * 4];
+    bone[i * 4] = d.getUint8(o + 10); bone[i * 4 + 1] = d.getUint8(o + 11);
+    uv[i * 2] = d.getUint16(o + 12, true); uv[i * 2 + 1] = d.getUint16(o + 14, true);
+  }
+  for (let i = 0; i < m.index; i++) index[i] = d.getUint16(n * 16 + i * 2, true);
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.BufferAttribute(position, 3));
+  g.setAttribute('normal', new THREE.BufferAttribute(normal, 3, true));
+  g.setAttribute('uv', new THREE.BufferAttribute(uv, 2, true));
+  if (!m.turn) { g.setAttribute('skinIndex', new THREE.BufferAttribute(bone, 4)); g.setAttribute('skinWeight', new THREE.BufferAttribute(weight, 4, true)); }
+  g.setIndex(new THREE.BufferAttribute(index, 1));
+  return g;
+}
+
+const PICTURES = [[c0, n0, m0], [c1, n1, m1], [c2, n2, m2], [c3, n3, m3]], loaded: THREE.Texture[][] = [];
+const pictures = (agent: number): THREE.Texture[] => (loaded[agent] ??= PICTURES[agent].map((url, i) => {
+  const t = new THREE.TextureLoader().load(url); t.anisotropy = 4; if (i === 0) t.colorSpace = THREE.SRGBColorSpace; return t;
+}));
+
+/** Painted people. The normal picture is in the pose they were sculpted in, so bones turn it along with the corners. */
+export function personMaterial(agent: number, team: string, view = false): THREE.ShaderMaterial {
+  const [colour, normals, surface] = pictures(agent), turn = new THREE.Matrix3();
+  if (view) turn.set(...((peopleTable as Record<string, PersonPart>)[`arm${agent}`].turn as Parameters<THREE.Matrix3['set']>));
+  return new THREE.ShaderMaterial({
+    defines: view ? { VIEW: 1 } : {},
+    uniforms: { ...sunlight, colour: { value: colour }, normals: { value: normals }, surface: { value: surface }, turn: { value: turn }, probe: { value: new THREE.Vector2(1, 1) }, flash: { value: 0 }, rim: { value: new THREE.Color(team) } },
+    vertexShader: `
+      #include <common>
+      #include <skinning_pars_vertex>
+      uniform mat3 turn; varying vec2 vUv; varying vec3 vP; varying mat3 vTurn;
+      void main(){
+        vUv=uv; mat3 bent=turn;
+        #include <beginnormal_vertex>
+        #include <skinbase_vertex>
+        #include <skinnormal_vertex>
+        #ifdef USE_SKINNING
+          bent=mat3(skinMatrix);
+        #endif
+        #include <begin_vertex>
+        #include <skinning_vertex>
+        vec4 w=modelMatrix*vec4(transformed,1.);
+        vP=w.xyz; vTurn=mat3(modelMatrix)*bent;
+        gl_Position=projectionMatrix*viewMatrix*w;
+      }`,
+    fragmentShader: `
+      uniform sampler2D colour, normals, surface; uniform vec3 rim; uniform vec2 probe; uniform float flash;
+      varying vec2 vUv; varying vec3 vP; varying mat3 vTurn;
+      ${LIGHT_GLSL}
+      void main(){
+        vec3 albedo=texture2D(colour,vUv).rgb, s=texture2D(surface,vUv).rgb, N=normalize(vTurn*(texture2D(normals,vUv).xyz*2.-1.)), view=cameraPosition-vP;
+        float far=length(view); vec3 V=view/far;
+        vec3 up=mix(vec3(.36,.35,.34),vec3(.70,.82,.88),probe.y), down=mix(vec3(.24,.20,.17),vec3(.50,.40,.31),max(probe.x,probe.y*.6));
+        vec3 ambient=mix(down,up,smoothstep(-1.,1.,N.y)); float seen=probe.x;
+        #ifndef VIEW
+          if(seen>.01&&dot(N,SUN)>0.) seen*=peopleShadow(vP+N*.03);
+        #endif
+        vec3 c=shade(albedo,N,V,clamp(s.r,.12,1.),s.g,ambient,seen);
+        c=mix(c,albedo*1.5,s.b);
+        #ifndef VIEW
+          float edge=1.-max(dot(N,V),0.);
+          c+=rim*smoothstep(.55,.95,edge)*.55; // a clear edge of team colour, friend or foe at a glance
+          c=haze(c,far);
+        #endif
+        c+=vec3(1.,.95,.9)*flash;
+        gl_FragColor=vec4(c,1.);
+        #include <tonemapping_fragment>
+        #include <colorspace_fragment>
+      }`,
+  });
 }
 
 export interface Holds { grip: THREE.Vector3; support: THREE.Vector3; mag: THREE.Vector3; magHome: THREE.Vector3; muzzle: THREE.Vector3 }

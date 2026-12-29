@@ -9,9 +9,40 @@ import shotgun1 from './sfx/shotgun1.mp3';
 import shotgun2 from './sfx/shotgun2.mp3';
 import sniper1 from './sfx/sniper1.mp3';
 import sniper2 from './sfx/sniper2.mp3';
+import s_step0 from './sfx/step0.mp3';
+import s_step1 from './sfx/step1.mp3';
+import s_step2 from './sfx/step2.mp3';
+import s_step3 from './sfx/step3.mp3';
+import s_step4 from './sfx/step4.mp3';
+import s_step5 from './sfx/step5.mp3';
+import s_mag_out from './sfx/mag-out.mp3';
+import s_mag_in from './sfx/mag-in.mp3';
+import s_slide from './sfx/slide.mp3';
+import s_equip from './sfx/equip.mp3';
+import s_drop from './sfx/drop.mp3';
+import s_buy from './sfx/buy.mp3';
+import s_sell from './sfx/sell.mp3';
+import s_refuse from './sfx/refuse.mp3';
+import s_tick from './sfx/tick.mp3';
+import s_pick from './sfx/pick.mp3';
+import s_hit from './sfx/hit.mp3';
+import s_head from './sfx/head.mp3';
+import s_kill0 from './sfx/kill0.mp3';
+import s_kill1 from './sfx/kill1.mp3';
+import s_kill2 from './sfx/kill2.mp3';
+import s_kill3 from './sfx/kill3.mp3';
+import s_kill4 from './sfx/kill4.mp3';
+import s_rifle_far from './sfx/rifle-far.mp3';
+import s_pistol_far from './sfx/pistol-far.mp3';
+import s_smg_far from './sfx/smg-far.mp3';
+import s_shotgun_far from './sfx/shotgun-far.mp3';
+import s_sniper_far from './sfx/sniper-far.mp3';
 
 /** Two takes per weapon, in WEAPONS order. */
 const TAKES = [[rifle1, rifle2], [pistol1, pistol2], [smg1, smg2], [shotgun1, shotgun2], [sniper1, sniper2]];
+/** Everything else that is recorded, or made by scripts/make-sounds.py. */
+const CLIPS: Record<string, Uint8Array<ArrayBuffer>> = { 'step0': s_step0, 'step1': s_step1, 'step2': s_step2, 'step3': s_step3, 'step4': s_step4, 'step5': s_step5, 'mag-out': s_mag_out, 'mag-in': s_mag_in, 'slide': s_slide, 'equip': s_equip, 'drop': s_drop, 'buy': s_buy, 'sell': s_sell, 'refuse': s_refuse, 'tick': s_tick, 'pick': s_pick, 'hit': s_hit, 'head': s_head, 'kill0': s_kill0, 'kill1': s_kill1, 'kill2': s_kill2, 'kill3': s_kill3, 'kill4': s_kill4, 'rifle-far': s_rifle_far, 'pistol-far': s_pistol_far, 'smg-far': s_smg_far, 'shotgun-far': s_shotgun_far, 'sniper-far': s_sniper_far };
+const FAR = ['rifle-far', 'pistol-far', 'smg-far', 'shotgun-far', 'sniper-far'];
 
 export class Sound {
   private ctx: AudioContext | null = null;
@@ -51,7 +82,23 @@ export class Sound {
         return { buffer, from: Math.max(0, i / buffer.sampleRate - 0.0005) };
       }))));
     } catch { this.takes = []; }
+    await Promise.all(Object.entries(CLIPS).map(async ([name, bytes]) => {
+      try { this.clips.set(name, await c.decodeAudioData(bytes.slice().buffer)); } catch { /* that one stays synthesised */ }
+    }));
   }
+  private clips = new Map<string, AudioBuffer>();
+
+  /** A recording, if it has loaded. Returns false so the caller can make something up instead. */
+  private clip(name: string, gain = 1, rate = 1, delay = 0): boolean {
+    const c = this.ctx, b = this.clips.get(name);
+    if (!c || !b) return false;
+    const src = c.createBufferSource(), g = c.createGain();
+    src.buffer = b; src.playbackRate.value = rate; g.gain.value = gain;
+    src.connect(g).connect(this.bus);
+    src.start(c.currentTime + delay);
+    return true;
+  }
+  private lastStep = 0;
   private lastTake = 0;
 
   /** Stone walls answer back, and a little wind keeps silence from sounding broken. */
@@ -76,6 +123,8 @@ export class Sound {
     wind.start(); slow.start();
   }
   private air: GainNode | null = null;
+  /** How far away the sound being made is; 0 for your own. */
+  private distance = 0;
 
   setVolume(v: number): void { this.level = v; if (this.ctx) { this.out.gain.value = v * v; if (this.air) this.air.gain.value = v * v; } }
 
@@ -88,9 +137,9 @@ export class Sound {
     p.pan.value = Math.max(-0.85, Math.min(0.85, pan));
     f.type = 'lowpass'; f.frequency.value = muffled ? 900 : 16000;
     g.connect(f).connect(p).connect(this.out);
-    this.bus = g;
+    this.bus = g; this.distance = distance;
     make();
-    this.bus = this.out;
+    this.bus = this.out; this.distance = 0;
     setTimeout(() => p.disconnect(), 1800);
   }
 
@@ -129,25 +178,32 @@ export class Sound {
       [1.2, 'lowpass', 6000, 260, 0.26, 1.6, 140, 30, 0.3, 1.4, 1.2, 0.3],
     ] as const)[weapon];
     const c = this.ctx, take = this.takes[weapon]?.[(this.lastTake ^= 1)];
-    if (c && take) {
+    // Far away the crack is gone and the walls answer: a recording made at a distance, with the near one fading out.
+    const far = Math.max(0, Math.min(1, (this.distance - 10) / 14));
+    if (far > 0) this.clip(FAR[weapon], far * [2.6, 2.4, 2.2, 2.8, 3][weapon] * (1 + this.distance / 25), 0.97 + Math.random() * 0.06);
+    if (c && take && far < 1) {
       const src = c.createBufferSource(), g = c.createGain();
       src.buffer = take.buffer; src.playbackRate.value = [1.06, 1.1, 1.18, 1, 0.94][weapon] * (0.98 + Math.random() * 0.04);
-      g.gain.value = [1.25, 1.1, 0.95, 1.5, 1.6][weapon];
+      g.gain.value = [1.25, 1.1, 0.95, 1.5, 1.6][weapon] * (1 - far);
       src.connect(g).connect(this.bus);
       src.start(0, take.from);
       this.hiss('highpass', 5600, 3200, 0.01, click * 0.35);
-      this.tone('triangle', w0 * j, w1, wl, wg * 0.55);
+      if (!this.distance) { this.tone('triangle', w0 * j, w1, wl, wg * 0.7); this.tone('sine', 62, 38, 0.16, 0.55); } // weight in your own hands
       return;
     }
+    if (take) return;
     this.hiss('highpass', 5600, 3200, 0.013, click);
     this.hiss(type, f0 * j, f1, bl, bg);
     this.tone('triangle', w0 * j, w1, wl, wg);
     this.hiss('bandpass', 1000, 280, tl, tg, 0.03);
   }
 
-  buy(): void { this.click(0, 0.5); this.tone('triangle', 660, 660, 0.12, 0.2, 0.04); this.tone('triangle', 990, 990, 0.16, 0.16, 0.1); }
-  sell(): void { this.click(0, 0.4); this.tone('triangle', 520, 440, 0.14, 0.18, 0.03); }
-  refuse(): void { this.tone('square', 170, 150, 0.12, 0.12); }
+  buy(): void { if (!this.clip('buy', 0.5)) { this.click(0, 0.5); this.tone('triangle', 660, 660, 0.12, 0.2, 0.04); this.tone('triangle', 990, 990, 0.16, 0.16, 0.1); } }
+  sell(): void { if (!this.clip('sell', 0.5)) { this.click(0, 0.4); this.tone('triangle', 520, 440, 0.14, 0.18, 0.03); } }
+  refuse(): void { if (!this.clip('refuse', 0.35)) this.tone('square', 170, 150, 0.12, 0.12); }
+  /** Interface: moving over and choosing. */
+  tick(): void { this.clip('tick', 0.35); }
+  pick(): void { this.clip('pick', 0.45); }
 
   /** A skill leaving the hand. */
   skill(kind: string): void {
@@ -176,10 +232,12 @@ export class Sound {
   shatter(): void { this.hiss('highpass', 4200, 1500, 0.4, 0.8); this.tone('triangle', 900, 200, 0.3, 0.3); }
 
   hit(head: boolean): void {
-    if (head) { this.tone('sine', 1900, 1750, 0.16, 0.4); this.tone('sine', 2850, 2700, 0.1, 0.2); } else this.tone('square', 520, 300, 0.05, 0.13);
+    if (head) { if (!this.clip('head', 0.55, 0.98 + Math.random() * 0.04)) { this.tone('sine', 1900, 1750, 0.16, 0.4); this.tone('sine', 2850, 2700, 0.1, 0.2); } }
+    else if (!this.clip('hit', 0.45, 0.95 + Math.random() * 0.1)) this.tone('square', 520, 300, 0.05, 0.13);
   }
 
   kill(streak: number): void {
+    if (this.clip(`kill${Math.min(5, streak) - 1}`, 0.75)) return;
     const root = 392 * 2 ** ([0, 2, 4, 7, 9, 12][Math.min(5, streak - 1)] / 12);
     this.tone('triangle', root, root, 0.34, 0.34, 0.04);
     this.tone('triangle', root * 1.5, root * 1.5, 0.42, 0.24, 0.1);
@@ -192,12 +250,18 @@ export class Sound {
   explode(): void { this.hiss('lowpass', 2400, 60, 1.6, 1.6); this.tone('sine', 90, 28, 1.3, 1.4); this.hiss('highpass', 3000, 900, 0.25, 0.7); }
   chime(won: boolean): void { (won ? [523, 659, 784] : [392, 349, 262]).forEach((f, i) => this.tone('triangle', f, f, 0.5, 0.26, i * 0.13)); }
   /** Heel, then sole, on stone. */
-  step(): void { const j = 0.85 + Math.random() * 0.3; this.hiss('bandpass', 1500 * j, 700, 0.022, 0.22, 0, 1.4); this.hiss('lowpass', 520 * j, 130, 0.075, 0.34, 0.006); this.tone('sine', 120 * j, 62, 0.05, 0.16); this.hiss('highpass', 2600 * j, 1900, 0.05, 0.035, 0.045); }
+  step(): void {
+    this.lastStep = (this.lastStep + 1 + Math.floor(Math.random() * 2)) % 6;
+    if (this.clip(`step${this.lastStep}`, 0.85, 0.9 + Math.random() * 0.2)) { this.hiss('bandpass', 900, 500, 0.05, 0.05, 0.01); return; } // a little cloth with each step
+    const j = 0.85 + Math.random() * 0.3; this.hiss('bandpass', 1500 * j, 700, 0.022, 0.22, 0, 1.4); this.hiss('lowpass', 520 * j, 130, 0.075, 0.34, 0.006); this.tone('sine', 120 * j, 62, 0.05, 0.16); this.hiss('highpass', 2600 * j, 1900, 0.05, 0.035, 0.045); }
   jump(): void { this.hiss('bandpass', 500, 900, 0.09, 0.12); }
   land(speed: number): void { this.hiss('lowpass', 480, 90, 0.13, Math.min(0.8, speed * 0.1)); }
+  drop(): void { this.clip('drop', 0.5, 0.9 + Math.random() * 0.2); }
   dry(): void { this.hiss('bandpass', 3200, 2500, 0.03, 0.4, 0, 4); }
-  equip(): void { this.hiss('bandpass', 1500, 2600, 0.06, 0.25, 0.05, 3); this.click(0.2); }
-  reload(seconds: number): void { this.click(seconds * 0.16); this.click(seconds * 0.58, 0.6); this.click(seconds * 0.79); this.click(seconds * 0.85, 0.55); }
+  equip(): void { if (this.clip('equip', 0.6)) return; this.hiss('bandpass', 1500, 2600, 0.06, 0.25, 0.05, 3); this.click(0.2); }
+  reload(seconds: number): void {
+    if (this.clip('mag-out', 0.6, 1, seconds * 0.16)) { this.clip('mag-in', 0.7, 1, seconds * 0.56); this.clip('slide', 0.7, 1, seconds * 0.8); return; }
+    this.click(seconds * 0.16); this.click(seconds * 0.58, 0.6); this.click(seconds * 0.79); this.click(seconds * 0.85, 0.55); }
   private click(delay: number, gain = 0.4): void {
     this.hiss('bandpass', 2700, 1500, 0.035, gain, delay, 3);
     this.tone('triangle', 260, 120, 0.04, gain * 0.5, delay);

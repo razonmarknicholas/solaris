@@ -85,7 +85,9 @@ Ang itsura ay nakahanda na bago pa buksan ang laro, at nasa `src/client/gen/` an
 |---|---|
 | `src/client/mapgeo.ts` | Hugis ng mapa mula sa grid. Ito rin ang binabasa ng baker, kaya laging tugma |
 | `scripts/bake/light.py` | Ilaw ng langit, ilawan at talbog, kinalkula sa Blender (Cycles) |
-| `scripts/bake/models.py` | Mga agent, kamay at baril, inukit sa code |
+| `scripts/bake/people.py`, `wardrobe.py`, `human.py` | Mga agent: totoong katawan at mukha (MakeHuman base mesh), damit, buhok, pintura, portrait at kamay sa first person |
+| `scripts/bake/models.py` | Mga baril, inukit sa code |
+| `scripts/make-sounds.py` | Yabag, kasa, putok mula sa malayo, tama, kill sound at tunog ng menu |
 | `scripts/bake/props.py`, `sky.py` | Bundok, pinto, ilawan, tubo at langit |
 | `scripts/make-textures.py` | Mga surface: kulay, umbok at gaspang |
 | `src/client/mapmesh.ts`, `models.ts`, `shadows.ts` | Pagguhit: iisang araw at langit ang nag-iilaw sa mapa, tao at baril |
@@ -104,7 +106,23 @@ node scripts/bake/dump.ts /tmp/bake
 python3 scripts/bake/light.py /tmp/bake/aphelion /tmp/bake/sky.hdr aphelion 96
 ```
 
-Ang `sky.hdr` ay galing sa `scripts/bake/sky.py`. Ang range ay `/tmp/bake/range` at `range`. Kapag binago ang mga agent o baril, `models.py` lang ang patakbuhin.
+Ang `sky.hdr` ay galing sa `scripts/bake/sky.py`. Ang range ay `/tmp/bake/range` at `range`. Kapag binago ang mga baril, `models.py` lang ang patakbuhin.
+
+Para sa mga agent, kunin muna ang MakeHuman data (CC0) na kasama ng `anny` package, saka patakbuhin ang `people.py` (mga 3 minuto):
+
+```bash
+pip download --no-deps anny==0.6.2 -d /tmp/anny
+```
+
+```bash
+python3 -m zipfile -e /tmp/anny/anny-0.6.2-py3-none-any.whl /tmp/anny/x
+```
+
+```bash
+python3 scripts/bake/people.py /tmp/anny/x/anny/data/mpfb2
+```
+
+Ang `mpfb2` folder lang ang ginagamit, CC0 ito. Hindi ginagamit ang code ng anny, ang `soma` data o ang `smplx`.
 
 Galing sa [Poly Haven](https://polyhaven.com), lahat CC0:
 
@@ -112,7 +130,16 @@ Galing sa [Poly Haven](https://polyhaven.com), lahat CC0:
 - **Gamit:** `namaqualand_cliff_01`, `industrial_wall_lamp`, `modular_industrial_pipes_01`, `security_camera_01`, `large_castle_door`
 - **Langit:** `wasteland_clouds_puresky`
 
-Galing sa [The Free Firearm Sound Library](https://opengameart.org/content/the-free-firearm-sound-library) (CC0) ang putok ng mga baril, hiniwa ng `scripts/make-gunshots.py`. Sariling gawa ang mga agent, baril, galaw, icon at ibang tunog. Font: Saira Semi Condensed (OFL).
+Ang katawan, mukha at rig ng mga agent ay mula sa [MakeHuman / MPFB2](https://github.com/makehumancommunity/mpfb2) assets (CC0). Sariling disenyo ang hugis, damit, buhok at kulay nila.
+
+Mga tunog, lahat CC0:
+
+- [The Free Firearm Sound Library](https://opengameart.org/content/the-free-firearm-sound-library): putok ng mga baril, malapit (`scripts/make-gunshots.py`) at malayo (`scripts/make-sounds.py`)
+- [Fantozzi's Footsteps](https://opengameart.org/content/fantozzis-footsteps-grasssand-stone): yabag sa bato
+- [100 CC0 SFX](https://opengameart.org/content/100-cc0-sfx): kasa, magazine at pagbagsak ng gamit
+- [Interface Sounds](https://opengameart.org/content/interface-sounds) ni Kenney: bili, tanggi at menu
+
+Sariling gawa ang mga baril, galaw, icon, kill at headshot sound, at ibang tunog. Font: Saira Semi Condensed (OFL).
 
 ## Mga pinal na desisyon
 

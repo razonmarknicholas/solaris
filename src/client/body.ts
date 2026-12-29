@@ -3,12 +3,16 @@
 import * as THREE from 'three';
 import { BODY } from '../sim/rules.ts';
 import type { GameMap } from '../sim/map.ts';
-import { HOLDS, Probe, gunGeometry, modelMaterial, part } from './models.ts';
+import { HOLDS, Probe, gunGeometry, modelMaterial, part, personMaterial } from './models.ts';
 import { GLOW, TEAM_COLOURS } from './palette.ts';
 import { CASTS } from './shadows.ts';
 
-/** Lengths of the sculpted body. They must match scripts/bake/models.py. */
-const HIP = 0.84, THIGH = 0.4, SHIN = 0.38, ANKLE = 0.05, UPPER = 0.27, FORE = 0.25, SHOULDER = 0.185;
+/** Lengths of the sculpted body. They must match scripts/bake/human.py. */
+const HIP = 0.84, THIGH = 0.38, SHIN = 0.38, ANKLE = 0.07, UPPER = 0.25, FORE = 0.23, SHOULDER = 0.16;
+/** What hangs from each agent, and where: a scarf, a coat, nothing, a tail of hair. */
+const HANGS = ['neck', 'belt', 'belt', 'head'] as const;
+type Hang = (typeof HANGS)[number];
+const KNOT = { y: 0.0675, z: 0.082 }; // the hair tie, from the middle of the head
 
 /** Bones, in the order of the skeleton. */
 const PELVIS = 0, CHEST = 1, HEAD = 2, TAIL = 3, UPPER_ARM = 4, FOREARM = 6, THIGH_BONE = 8, SHIN_BONE = 10, FOOT = 12, BONES = 14;
@@ -18,15 +22,15 @@ let coarse = false;
 export function useCoarseBodies(on: boolean): boolean { const changed = coarse !== on; coarse = on; return changed; }
 
 /** Where each bone was when the body was sculpted, turned inside out. */
-function restPose(scarf: boolean): THREE.Matrix4[] {
+function restPose(hang: Hang): THREE.Matrix4[] {
   const at = (x: number, y: number, z: number, ux = 0, uy = 1) => {
     const Y = new THREE.Vector3(ux, uy, 0), Z = new THREE.Vector3(0, 0, 1);
     return new THREE.Matrix4().makeBasis(new THREE.Vector3().crossVectors(Y, Z), Y, Z).setPosition(x, y, z).invert();
   };
-  const c = Math.sqrt(0.75), out = [at(0, 0.86, 0), at(0, 1.3, 0), at(0, 1.5, 0), scarf ? at(0, 1.3, 0.1, 0, -1) : at(0, 0.92, 0.125, 0, -1)];
+  const c = Math.sqrt(0.75), out = [at(0, 0.86, 0), at(0, 1.35, 0), at(0, 1.5, 0), hang === 'neck' ? at(0, 1.33, 0.11, 0, -1) : hang === 'head' ? at(0, 1.5 + KNOT.y, KNOT.z, 0, -1) : at(0, 0.92, 0.125, 0, -1)];
   const pair = (x: number, y: number, ux: number, uy: number) => { for (const s of [-1, 1]) out.push(at(x * s, y, 0, ux * s, uy)); };
-  pair(SHOULDER, 1.245, 0.5, -c); pair(SHOULDER + UPPER * 0.5, 1.245 - UPPER * c, 0.5, -c);
-  pair(0.095, 0.83, 0, -1); pair(0.095, 0.43, 0, -1); pair(0.095, ANKLE, 0, 1);
+  pair(SHOULDER, 1.275, 0.5, -c); pair(SHOULDER + UPPER * 0.5, 1.275 - UPPER * c, 0.5, -c);
+  pair(0.09, 0.83, 0, -1); pair(0.09, 0.45, 0, -1); pair(0.09, ANKLE, 0, 1);
   return out;
 }
 
@@ -68,25 +72,25 @@ export class Body {
   dead = 0; flash = 0;
   /** Where the hips are. */
   get at(): THREE.Vector3 { return this.joints[J.hips]; }
-  /** Comet's cloth hangs from the neck, everyone else's from the belt. */
-  private scarf: boolean;
+  private hang: Hang;
   private probe = new Probe();
   private impulse = new THREE.Vector3();
 
   constructor(team: number, agent: number) {
-    this.scarf = agent === 0;
-    const mat = modelMaterial(TEAM_COLOURS[team], GLOW[agent]);
+    this.hang = HANGS[agent];
+    const mat = personMaterial(agent, TEAM_COLOURS[team]);
     this.bones = Array.from({ length: BONES }, () => new THREE.Bone());
     this.mesh = new THREE.SkinnedMesh(part(`agent${agent}${coarse ? '-low' : ''}`), mat);
     this.mesh.add(...this.bones);
-    this.mesh.bind(new THREE.Skeleton(this.bones, restPose(this.scarf)), new THREE.Matrix4());
+    this.mesh.bind(new THREE.Skeleton(this.bones, restPose(this.hang)), new THREE.Matrix4());
     this.mesh.boundingSphere = new THREE.Sphere(v(), 1.6);
-    this.gun = new THREE.Mesh(gunGeometry(1), mat);
+    this.gun = new THREE.Mesh(gunGeometry(1), modelMaterial(TEAM_COLOURS[team], GLOW[agent]));
+    this.gun.material.uniforms.probe = mat.uniforms.probe; // both stand in the same light
     this.mesh.layers.enable(CASTS); this.gun.layers.enable(CASTS);
     for (const o of [this.mesh, this.gun, ...this.bones]) o.matrixAutoUpdate = false;
     this.group.add(this.mesh, this.gun);
   }
-  dispose(): void { this.mesh.material.dispose(); this.mesh.skeleton.dispose(); }
+  dispose(): void { this.mesh.material.dispose(); this.gun.material.dispose(); this.mesh.skeleton.dispose(); }
 
   fire(weapon: number): void { this.kick.velocity += [2.2, 2, 1.6, 4.5, 4.5][weapon]; }
   startReload(seconds: number): void { this.reload = this.reloadFor = seconds; }
@@ -146,20 +150,20 @@ export class Body {
     // The head is where the bullets look for it, whatever the rest of the body does.
     j[J.head].set(p.x, p.y + headY, p.z);
     const breath = Math.sin(performance.now() * 0.0021 + p.x) * 0.005;
-    const neck = j[J.neck].set(p.x + leanX * 0.45, p.y + headY - 0.2 + breath, p.z + leanZ * 0.45).addScaledVector(fwd, -0.02 + this.kneel * 0.03 - flinch * 0.12);
+    const neck = j[J.neck].set(p.x + leanX * 0.45, p.y + headY - 0.15 + breath, p.z + leanZ * 0.45).addScaledVector(fwd, -0.02 + this.kneel * 0.03 - flinch * 0.12);
 
     // Shoulders: turned a little, as someone holding a stock does.
     const long = p.weapon !== 1, twist = long ? 0.42 : 0.12;
     t1.copy(side).multiplyScalar(Math.cos(twist)).addScaledVector(fwd, -Math.sin(twist));
-    j[J.shoulder].copy(neck).addScaledVector(t1, -SHOULDER).y -= 0.055;
-    j[J.shoulder + 1].copy(neck).addScaledVector(t1, SHOULDER).y -= 0.055;
+    j[J.shoulder].copy(neck).addScaledVector(t1, -SHOULDER).y -= 0.075;
+    j[J.shoulder + 1].copy(neck).addScaledVector(t1, SHOULDER).y -= 0.075;
 
     // The gun follows the aim; both hands follow the gun.
     const down = this.reload > 0 ? curve(1 - this.reload / this.reloadFor, 0, 0.12, 0.8, 1) : 0, pitch = p.pitch - down * 0.25 + kick * 0.35;
     aim.copy(fwd).multiplyScalar(Math.cos(pitch)).addScaledVector(UP, Math.sin(pitch));
     aimUp.copy(fwd).multiplyScalar(-Math.sin(pitch)).addScaledVector(UP, Math.cos(pitch));
     aimSide.crossVectors(aim, aimUp);
-    const hold = HOLDS[p.weapon], grip = t2.copy(neck).addScaledVector(aimSide, long ? 0.09 : 0.03).addScaledVector(aim, (long ? 0.25 : 0.4) - kick * 0.05).addScaledVector(aimUp, -0.06 - down * 0.06 - this.kneel * 0.1);
+    const hold = HOLDS[p.weapon], grip = t2.copy(neck).addScaledVector(aimSide, long ? 0.09 : 0.03).addScaledVector(aim, (long ? 0.25 : 0.4) - kick * 0.05).addScaledVector(aimUp, -0.09 - down * 0.06 - this.kneel * 0.1);
     grip.y += (Math.sin(this.stride * 2) * 0.008) * this.pace;
     basis.makeBasis(aimSide, aimUp, t3.copy(aim).negate());
     this.gun.matrix.copy(basis).setPosition(grip);
@@ -183,12 +187,12 @@ export class Body {
     for (const s of [0, 1]) {
       pole.copy(UP).multiplyScalar(-1).addScaledVector(side, s ? 0.75 : -0.55).addScaledVector(fwd, -0.15);
       // The bone ends at the wrist, and the fingers close a little beyond it.
-      j[J.hand + s].addScaledVector(t3.subVectors(j[J.shoulder + s], j[J.hand + s]).normalize(), 0.045);
+      j[J.hand + s].addScaledVector(t3.subVectors(j[J.shoulder + s], j[J.hand + s]).normalize(), 0.07);
       bend2(j[J.shoulder + s], j[J.hand + s], pole, UPPER, FORE, j[J.elbow + s]);
     }
 
     for (const s of [0, 1]) {
-      const out = s ? 0.095 : -0.095, phase = this.stride + s * Math.PI, swing = Math.sin(phase), lift = Math.max(0, Math.cos(phase));
+      const out = s ? 0.09 : -0.09, phase = this.stride + s * Math.PI, swing = Math.sin(phase), lift = Math.max(0, Math.cos(phase));
       const hip = j[J.hip + s].copy(hips); hip.x += rx * out; hip.z += rz * out; hip.y -= 0.03;
       const reach = swing * 0.3 * this.pace * back, stance = (1 - this.pace) * (s ? -0.07 : 0.09) + this.kneel * (s ? -0.2 : 0.16) + p.crouch * (s ? -0.14 : 0.1), wide = out * (1.15 + 0.25 * (1 - this.pace) + p.crouch * 0.3);
       const a = j[J.ankle + s].set(p.x + leanX * 0.1 + lx * (reach + stance) + rx * wide, p.y + ANKLE + lift * 0.15 * this.pace + this.drop * (s ? 0.22 : 0.1), p.z + leanZ * 0.1 + lz * (reach + stance) + rz * wide);
@@ -249,9 +253,13 @@ export class Body {
     if (dead) this.bone(HEAD, j[J.head], t1.subVectors(j[J.head], j[J.neck]), f, scale); else this.bone(HEAD, j[J.head], aimUp, aim, scale);
     // Cloth hangs from the back of the belt, or the scarf from the neck, and lags behind.
     const vx = this.lastVx * f.x + this.lastVz * f.z, back = this.coat.step(dead ? 0 : 1 / 60, vx * 0.1 + this.pace * 0.1), sway = this.coatSide.step(dead ? 0 : 1 / 60, (this.lastVx * -f.z + this.lastVz * f.x) * 0.07 + Math.sin(this.stride) * 0.06 * this.pace);
-    const from = this.scarf ? j[J.neck] : j[J.hips];
+    if (this.hang === 'head') {
+      if (dead) from.copy(j[J.head]).addScaledVector(f, -KNOT.z).addScaledVector(t1.subVectors(j[J.head], j[J.neck]).normalize(), KNOT.y);
+      else from.copy(j[J.head]).addScaledVector(aim, -KNOT.z).addScaledVector(aimUp, KNOT.y);
+    } else if (this.hang === 'neck') from.copy(j[J.neck]).addScaledVector(f, -0.11).addScaledVector(UP, -0.02);
+    else from.copy(j[J.hips]).addScaledVector(f, -0.125).addScaledVector(UP, 0.06);
     t1.copy(chestUp).normalize().multiplyScalar(-1).addScaledVector(f, -0.12 - Math.max(-0.1, back)).addScaledVector(pole.crossVectors(f, UP), -sway);
-    this.bone(TAIL, aim.copy(from).addScaledVector(f, this.scarf ? -0.1 : -0.125).addScaledVector(UP, this.scarf ? 0 : 0.06), t1, f, scale);
+    this.bone(TAIL, from, t1, f, scale);
     for (const s of [0, 1]) {
       this.limb(UPPER_ARM + s, j[J.shoulder + s], j[J.elbow + s], f, scale);
       this.limb(FOREARM + s, j[J.elbow + s], j[J.hand + s], f, scale);
@@ -280,7 +288,7 @@ export class Body {
     this.bones[i].matrixWorldNeedsUpdate = true;
   }
 }
-const bx = v(), by = v(), bz = v(), SLIDE = new THREE.Vector3(-0.03, 0.045, 0.01), d1 = v(), d2 = v();
+const from = v(), bx = v(), by = v(), bz = v(), SLIDE = new THREE.Vector3(-0.03, 0.045, 0.01), d1 = v(), d2 = v();
 
 /** Two-bone inverse kinematics: put the middle joint on the side of `toward`, and pull `end` in if it is out of reach. */
 function bend2(root: THREE.Vector3, end: THREE.Vector3, toward: THREE.Vector3, a: number, b: number, mid: THREE.Vector3): void {

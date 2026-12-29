@@ -1,8 +1,7 @@
-"""Sculpt the agents, the first-person hands and the guns. Needs `pip install bpy numpy scikit-image`.
+"""Build the guns. Needs `pip install bpy numpy scikit-image`. The agents are made by people.py.
 
 Usage: python3 scripts/bake/models.py
-Bodies and hands are implicit surfaces (blended capsules and ellipsoids) turned into meshes; guns are
-bevelled plates with real cuts. Everything is y up, facing -z, in metres.
+Guns are bevelled plates with real cuts; the helpers for implicit surfaces are shared with people.py. Everything is y up, facing -z, in metres.
 Writes src/client/gen/models.bin and models.json.
 Vertex, 16 bytes: position 3 x i16, normal 3 x i8, material u8, shade u8, bone 2 x u8, weight of the first u8, 2 spare.
 """
@@ -87,8 +86,8 @@ def thin(P, F, tris, f=None):
     N = None
     if f:
         for _ in range(3):
-            e = 1e-3; N = np.stack([f(P + q) - f(P - q) for q in np.eye(3) * e], 1); N /= np.linalg.norm(N, axis=1, keepdims=True) + 1e-9
-            P = P - N * np.clip(f(P), -0.004, 0.004)[:, None]
+            e = 1e-3; N = np.stack([f(P + q) - f(P - q) for q in np.eye(3) * e], 1); g = np.linalg.norm(N, axis=1, keepdims=True) + 1e-9; N /= g
+            P = P - N * np.clip(f(P) / np.maximum(g[:, 0] / (2 * e), 0.5), -0.004, 0.004)[:, None]
     return P, F, N
 
 
@@ -100,8 +99,7 @@ class Model:
 
     def sdf(self, f, lo, hi, mat, tris, step=0.008, bone=None):
         P, F, _ = surface(f, lo, hi, step); P, F, N = thin(P, F, tris, f)
-        if bone is None: b, w = weights(P)
-        else: b, w = (np.column_stack([bone(P)] * 2) if callable(bone) else np.full((len(P), 2), bone)), np.ones(len(P))
+        b, w = (np.column_stack([bone(P)] * 2) if callable(bone) else np.full((len(P), 2), bone or 0)), np.ones(len(P))
         self.add(P, F, N, mat, b, w)
 
     def done(self):
@@ -126,250 +124,6 @@ def shade(g, reach):
         s[i] = q / len(RAYS)
     g['s'] = np.clip(s * 1.12, 0, 1)
     return g
-
-
-# --- the body ----------------------------------------------------------------------------------------
-PELVIS, CHEST, HEAD, TAIL, UPPER, FORE, THIGH, SHIN, FOOT = 0, 1, 2, 3, 4, 6, 8, 10, 12  # limbs: left, then right
-HIPS, NECK, SKULL = A(0, 0.86, 0), A(0, 1.30, 0), A(0, 1.5, 0)
-SH, ARM = A(0.185, 1.245, 0), A(0.5, -0.8660254, 0)
-ELBOW = SH + ARM * 0.27; HAND = ELBOW + ARM * 0.25
-HIP, KNEE, ANKLE = A(0.095, 0.83, 0), A(0.095, 0.43, 0), A(0.095, 0.05, 0)
-
-
-def seg(p, a, b):
-    d = b - a; t = np.clip((p - a) @ d / (d @ d), 0, 1); return np.linalg.norm(p - a - t[:, None] * d, axis=1)
-
-
-def weights(P):
-    """Two bones per corner, sharing it near a joint."""
-    q = mirror(P); right = P[:, 0] > 0
-    d = np.stack([seg(q, HIPS - [0, 0.06, 0], HIPS + [0, 0.13, 0]) - 0.05, seg(q, HIPS + [0, 0.22, 0], NECK) - 0.07, seg(q, NECK + [0, 0.09, 0], SKULL) + 0.02,
-                  seg(q, SH + ARM * 0.05, ELBOW), seg(q, ELBOW, HAND), seg(q, HIP - [0, 0.07, 0], KNEE), seg(q, KNEE, ANKLE), seg(q, ANKLE - [0, 0.02, 0], ANKLE - [0, 0.05, 0.1]) + 0.01], 1)
-    names = np.array([[PELVIS] * 2, [CHEST] * 2, [HEAD] * 2, [UPPER, UPPER + 1], [FORE, FORE + 1], [THIGH, THIGH + 1], [SHIN, SHIN + 1], [FOOT, FOOT + 1]])
-    order = np.argsort(d, 1)[:, :2]; k = np.take_along_axis(d, order, 1); w = 1 / (1 + np.exp(-(k[:, 1] - k[:, 0]) / 0.014))
-    return names[order, right[:, None].astype(int)], w
-
-
-def folds(p, at, along, size, amount, wave):
-    """Creases around a joint: ripples across the limb that fade away from it."""
-    q = p - at; u = q @ along; r = np.linalg.norm(q, axis=1)
-    return amount * np.exp(-(r / size) ** 2) * np.sin(u * wave + 2.2 * np.sin(q @ np.roll(along, 1) * 38) + 1.4 * np.sin(q[:, 2] * 31))
-
-
-def torso(p, grow=0.0):
-    q = mirror(p)
-    return join(0.05, ball(p, (0, 0.905, 0.004), (0.15, 0.115, 0.108)), ball(p, (0, 1.03, 0), (0.132, 0.13, 0.095)), ball(p, (0, 1.175, 0.004), (0.168, 0.145, 0.116)),
-                cone(q, (0.02, 1.285, 0.012), (0.15, 1.258, 0.006), 0.062, 0.058)) - grow
-
-
-def jacket(p):
-    q = mirror(p)
-    d = join(0.035, torso(p), cone(q, SH, SH + ARM * 0.1, 0.066, 0.063), cone(q, SH + ARM * 0.06, ELBOW, 0.063, 0.05), cone(q, ELBOW, HAND - ARM * 0.035, 0.051, 0.037, A(1, 1, 1.05)))
-    d = d + folds(q, ELBOW, ARM, 0.085, 0.0062, 150) + folds(q, SH + ARM * 0.03, ARM, 0.07, 0.004, 120) + folds(q, A(0.07, 0.99, -0.06), A(0, 1, 0), 0.1, 0.0045, 105) + folds(q, HAND - ARM * 0.07, ARM, 0.05, 0.0045, 190)
-    d = join(0.02, d, cone(p, (0, 1.27, 0.01), (0, 1.36, 0.006), 0.07, 0.066))  # collar
-    return np.maximum(d, np.where(q[:, 0] < 0.215, 0.90 - p[:, 1], -1))
-
-
-def trousers(p):
-    q = mirror(p)
-    d = join(0.03, ball(p, (0, 0.88, 0.006), (0.146, 0.1, 0.108)), cone(q, HIP + [0.002, -0.01, 0.004], KNEE + [0, 0.02, 0], 0.092, 0.064), cone(q, KNEE + [0, 0, 0.004], ANKLE + [0, 0.1, 0.006], 0.062, 0.05), ball(q, KNEE + [0, -0.12, 0.018], (0.056, 0.12, 0.06)))
-    d = join(0.012, d, box(q, (0.176, 0.63, 0.008), (0.022, 0.072, 0.056), 0.012), box(q, (0.186, 0.694, 0.008), (0.016, 0.016, 0.06), 0.008))  # cargo pocket
-    d = d + folds(q, KNEE + [0, 0, 0.02], A(0, 1, 0), 0.1, 0.0068, 125) + folds(q, HIP + [0, 0.0, -0.05], A(0.5, 0.86, 0), 0.09, 0.005, 95) + folds(q, ANKLE + [0, 0.16, 0], A(0, 1, 0), 0.075, 0.0075, 135)
-    return np.maximum(np.maximum(d, p[:, 1] - 0.955), 0.17 - p[:, 1])
-
-
-def boot(p):
-    q = mirror(p) - [0.095, 0, 0]
-    d = join(0.022, cone(q, (0, 0.2, 0.008), (0, 0.07, 0.008), 0.056, 0.05), cone(q, (0, 0.03, 0.028), (0, 0.022, -0.075), 0.047, 0.04), cone(q, (0, 0.022, -0.075), (0, 0.012, -0.125), 0.042, 0.034))
-    d = join(0.006, d, cone(q, (0, 0.205, 0.008), (0, 0.19, 0.008), 0.06, 0.06))
-    for i in range(5): d = join(0.003, d, cone(q, (-0.032, 0.05 + i * 0.03, -0.047 + i * 0.006), (0.032, 0.05 + i * 0.03, -0.047 + i * 0.006), 0.0055, 0.0055))
-    return np.maximum(d, -0.005 - q[:, 1])
-
-
-def sole(p):
-    q = mirror(p) - [0.095, 0, 0]
-    d = np.maximum(join(0.03, cone(q * [1, 0.2, 1], (0, 0, 0.032), (0, 0, -0.07), 0.052, 0.05), cone(q * [1, 0.2, 1], (0, 0, -0.07), (0, 0, -0.13), 0.05, 0.036)), np.abs(q[:, 1] + 0.006) - 0.0135)
-    return d
-
-
-def fist(p):
-    """A gloved hand closed around something, in the frame of the forearm."""
-    q = mirror(p) - HAND; y = q @ ARM; x = q @ A(ARM[1] * -1, ARM[0], 0); q = np.column_stack([x, y, q[:, 2]])
-    d = join(0.014, box(q, (0.004, 0.012, 0), (0.021, 0.042, 0.036), 0.016), cone(q, (0, -0.05, 0), (0, -0.01, 0), 0.034, 0.032))
-    for i in range(4):
-        z = -0.029 + i * 0.0195; a, b, c, e = (0.008, 0.05, z), (-0.018, 0.07, z), (-0.044, 0.05, z), (-0.042, 0.026, z)
-        d = join(0.005, d, cone(q, a, b, 0.0112, 0.0106), cone(q, b, c, 0.0106, 0.0098), cone(q, c, e, 0.0098, 0.009))
-    d = join(0.004, d, cone(q, (0, -0.075, 0), (0, -0.045, 0), 0.044, 0.041))  # cuff
-    return join(0.006, d, cone(q, (0, 0.0, -0.036), (-0.024, 0.032, -0.047), 0.0125, 0.0105), cone(q, (-0.024, 0.032, -0.047), (-0.044, 0.044, -0.036), 0.0105, 0.009))
-
-
-def vest(p):
-    q = mirror(p)
-    d = keep(torso(p, 0.02), np.abs(p[:, 1] - 1.105) - 0.135, 0.01)
-    d = np.maximum(d, -torso(p, 0.004))
-    d = cut(d, np.linalg.norm((q - [0.2, 1.2, 0]) * [1, 0.72, 1], axis=1) - 0.092, 0.01)  # arm holes
-    return join(0.008, d, box(p, (0, 1.135, -0.118), (0.098, 0.105, 0.024), 0.02, rot('x', -0.07)), box(p, (0, 1.14, 0.118), (0.108, 0.115, 0.022), 0.02))
-
-
-def over(p, g): return join(0.02, torso(p, 0.02 + g), box(p, (0, 1.135, -0.118), (0.1 + g, 0.107 + g, 0.024 + g), 0.02 + g, rot('x', -0.07)), box(p, (0, 1.14, 0.118), (0.11 + g, 0.117 + g, 0.022 + g), 0.02 + g))  # anything worn on top of the vest
-
-
-def straps(p):
-    q = mirror(p); b = np.abs(q[:, 0] - 0.09 - (1.3 - q[:, 1]) * 0.05) - 0.021
-    return np.maximum(np.maximum(np.maximum(torso(p, 0.034), -torso(p, 0.0)), b), 1.19 - p[:, 1])
-
-
-def webbing(p):
-    d = np.stack([box(p, (0, y, -0.1475 + abs(y - 1.13) * 0.05), (0.09, 0.009, 0.004), 0.003, rot('x', -0.07)) for y in (1.06, 1.1, 1.18)]); return d.min(0)
-
-
-def belt(p): return np.maximum(np.maximum(torso(p, 0.022), -torso(p, 0.0)), np.abs(p[:, 1] - 0.935) - 0.024)
-
-
-def pouches(p):
-    q = mirror(p); d = []
-    for a, w in ((0.42, 0.03), (0.95, 0.036), (1.6, 0.042), (2.45, 0.05)):
-        c = A(np.sin(a) * 0.178, 0.905, -np.cos(a) * 0.142); t = rot('y', -a); d.append(join(0.004, box(q, c, (w, 0.044, 0.023), 0.01, t), box(q, c + [0, 0.028, 0], (w + 0.003, 0.018, 0.027), 0.007, t)))
-    for x in (-0.055, 0, 0.055): d.append(join(0.004, box(p, (x, 1.02, -0.139), (0.023, 0.05, 0.018), 0.008, rot('x', 0.1)), box(p, (x, 1.056, -0.139), (0.025, 0.014, 0.021), 0.006, rot('x', 0.1))))
-    return np.min(d, 0)
-
-
-def knee_pad(p):
-    q = mirror(p) - KNEE
-    d = keep(ball(q, (0, 0.012, -0.024), (0.068, 0.09, 0.068)), q[:, 2] + 0.03, 0.008)
-    return cut(d, np.abs(np.abs(q[:, 1] - 0.012) - 0.034) - 0.0028, 0.003)
-
-
-def pads(p, k=1.0):
-    q = mirror(p); c = SH + A(0.016, 0.006, 0); t = rot('z', 0.55); u = (q - c) @ t
-    d = np.maximum(ball(u, (0, 0, 0), (0.07 * k, 0.088 * k, 0.086 * k)), -ball(u, (0, 0, 0), (0.06 * k, 0.078 * k, 0.076 * k)))
-    d = np.maximum(d, -(u[:, 0] + 0.012)); d = np.maximum(d, -(u[:, 1] + 0.062 * k))
-    return cut(d, np.abs(u[:, 1] + 0.02) - 0.003, 0.003) if k > 1 else d
-
-
-# The skull: an ellipsoid inside the ball that counts as a head shot.
-S = lambda p: p - SKULL
-def dome(p, g=0.0): s = S(p); return join(0.03, ball(s, (0, 0.012, 0.004), (0.118, 0.137, 0.136)), ball(s, (0, -0.05, -0.022), (0.092, 0.092, 0.105))) - g
-def helmet(p):
-    s = S(p); q = np.abs(s[:, 0])
-    d = join(0.004, dome(p), keep(dome(p, 0.007), np.maximum(q - 0.034, 0.066 - s[:, 1]), 0.006),  # crown plate, nape, brow
-             keep(dome(p, 0.006), np.maximum(np.abs(s[:, 1] + 0.045) - 0.034, 0.045 - s[:, 2]), 0.006), keep(dome(p, 0.009), np.maximum(np.abs(s[:, 1] - 0.055) - 0.008, s[:, 2] + 0.01), 0.004))
-    return np.maximum(cut(d, np.maximum(s[:, 2] - 0.03, s[:, 1] + 0.036), 0.006), -0.142 - s[:, 1])
-def visor(p, h=0.043, y=0.0):
-    s = S(p); return keep(keep(np.maximum(dome(p, 0.004), -dome(p, -0.006)), np.maximum(np.abs(s[:, 1] - y) - h, np.abs(s[:, 0]) - 0.094), 0.005), s[:, 2] + 0.03, 0.004)
-def slit(p, h=0.009, y=0.004, w=0.074):
-    s = S(p); return np.maximum(np.maximum(np.maximum(dome(p, 0.0062), -dome(p, -0.004)), np.maximum(np.abs(s[:, 1] - y - np.abs(s[:, 0]) * 0.12) - h, np.abs(s[:, 0]) - w)), s[:, 2] + 0.03)
-def jaw(p):
-    s = S(p); d = join(0.014, ball(s, (0, -0.088, -0.062), (0.062, 0.046, 0.066)), box(s, (0, -0.088, -0.118), (0.026, 0.024, 0.014), 0.011)); q = mirror(s)
-    d = join(0.008, d, cone(q, (0.05, -0.085, -0.075), (0.098, -0.035, 0.0), 0.017, 0.015))
-    for i in range(3): d = cut(d, box(s, (0, -0.079 - i * 0.0095, -0.134), (0.017, 0.0021, 0.01), 0.001), 0.002)
-    return np.maximum(d, -0.137 - s[:, 1])
-def ears(p):
-    q = mirror(S(p)); d = np.maximum(np.linalg.norm(q[:, 1:] - [-0.012, 0.012], axis=1) - 0.036, np.abs(q[:, 0] - 0.118) - 0.014); return cut(d, np.abs(np.linalg.norm(q[:, 1:] - [-0.012, 0.012], axis=1) - 0.022) - 0.002 + np.where(q[:, 0] > 0.128, 0, 1), 0.002)
-def neck(p): return cone(p, (0, 1.29, 0.008), (0, 1.41, 0.002), 0.057, 0.055)
-
-
-def hood(p):
-    s = S(p); outer = join(0.04, ball(s, (0, 0.012, 0.022), (0.137, 0.14, 0.142)), ball(s, (0, -0.105, 0.03), (0.135, 0.075, 0.115)), cone(s, (0, 0.08, 0.1), (0, 0.03, 0.15), 0.05, 0.02))
-    inner = join(0.04, ball(s, (0, 0.004, 0.012), (0.123, 0.128, 0.133)), ball(s, (0, -0.105, 0.02), (0.118, 0.07, 0.1)))
-    d = cut(np.maximum(outer, -inner), np.maximum(np.linalg.norm((s - [0, -0.028, -0.13]) * [1.05, 0.8, 0.5], axis=1) - 0.104, s[:, 2] + 0.015), 0.008)
-    return d + 0.0032 * np.sin(s[:, 1] * 62 + 2 * np.sin(s[:, 0] * 22)) * np.clip((s[:, 2] + 0.05) * 9, 0, 1)
-
-
-def sheet(top, bottom, w0, w1, flare, rows=9, cols=9, thick=0.007, wave=0.0, split=0.0):
-    """Hanging cloth in the frame of the tail bone, built flat and bent: returns bind-pose corners."""
-    g = []
-    for side in (1, -1):
-        for r in range(rows):
-            for c in range(cols):
-                v, u = r / (rows - 1), c / (cols - 1) * 2 - 1; w = w0 + (w1 - w0) * v
-                g.append((u * w, top + (bottom - top) * v - split * v * (1 - abs(u)) * -1, flare * v + (1 - u * u) * 0.05 + wave * np.sin(u * 7 + v * 2) * v + side * thick / 2))
-    P = A(*g); F = []; n = rows * cols; at = lambda s, r, c: (0 if s else n) + r * cols + c
-    for r in range(rows - 1):
-        for c in range(cols - 1):
-            F += [(at(1, r, c), at(1, r + 1, c), at(1, r, c + 1)), (at(1, r, c + 1), at(1, r + 1, c), at(1, r + 1, c + 1)), (at(0, r, c), at(0, r, c + 1), at(0, r + 1, c)), (at(0, r, c + 1), at(0, r + 1, c + 1), at(0, r + 1, c))]
-    rim = [(0, c) for c in range(cols)] + [(r, cols - 1) for r in range(1, rows)] + [(rows - 1, c) for c in range(cols - 2, -1, -1)] + [(r, 0) for r in range(rows - 2, 0, -1)]
-    for (r, c), (r2, c2) in zip(rim, rim[1:] + rim[:1]): F += [(at(1, r, c), at(1, r2, c2), at(0, r, c)), (at(1, r2, c2), at(0, r2, c2), at(0, r, c))]
-    F = np.array(F); N = np.zeros_like(P); fn = np.cross(P[F[:, 1]] - P[F[:, 0]], P[F[:, 2]] - P[F[:, 0]])
-    for k in range(3): np.add.at(N, F[:, k], fn)
-    N /= np.linalg.norm(N, axis=1, keepdims=True) + 1e-12
-    if (N[:n, 2] < 0).mean() > 0.5: F, N = F[:, ::-1], -N
-    return P, F, N
-
-
-def agent(i, k):
-    """k scales the triangle budget."""
-    g = Model(); T = lambda n: int(n * k); both = lambda lo, hi: ((-hi[0], *lo), hi)
-    limb = lambda left: (lambda P: np.where(P[:, 0] > 0, left + 1, left))
-    g.sdf(jacket, (-0.5, 0.74, -0.2), (0.5, 1.42, 0.2), 'team' if i != 1 else 'dark', T(1500))
-    g.sdf(trousers, (-0.26, 0.14, -0.17), (0.26, 0.98, 0.17), 'cloth', T(1150))
-    g.sdf(boot, (-0.17, -0.02, -0.18), (0.17, 0.3, 0.1), 'boot', T(560), 0.006)
-    g.sdf(sole, (-0.17, -0.04, -0.19), (0.17, 0.02, 0.1), 'dark', T(130), 0.006, limb(FOOT))
-    g.sdf(fist, (-0.55, 0.62, -0.1), (0.55, 0.92, 0.1), 'glove', T(620), 0.005, limb(FORE))
-    g.sdf(vest, (-0.24, 0.94, -0.2), (0.24, 1.29, 0.2), 'armour' if i != 0 else 'pale', T(560), 0.007, CHEST)
-    g.sdf(straps, (-0.2, 1.15, -0.2), (0.2, 1.4, 0.2), 'dark', T(300), 0.006, CHEST)
-    g.sdf(webbing, (-0.12, 1.02, -0.18), (0.12, 1.22, -0.1), 'dark', T(90), 0.004, CHEST)
-    g.sdf(belt, (-0.24, 0.9, -0.2), (0.24, 0.97, 0.2), 'dark', T(150), 0.007, PELVIS)
-    g.sdf(pouches, (-0.27, 0.84, -0.21), (0.27, 1.09, 0.21), 'cloth', T(460), 0.006, lambda P: np.where(P[:, 1] > 0.96, CHEST, PELVIS))
-    g.sdf(knee_pad, (-0.18, 0.32, -0.1), (0.18, 0.54, 0.02), 'pale', T(200), 0.006, limb(SHIN))
-    g.sdf(neck, (-0.07, 1.22, -0.07), (0.07, 1.48, 0.08), 'dark', T(60), 0.01, CHEST)
-    if i != 1: g.sdf(lambda p: pads(p, 1.28 if i == 2 else 1), (-0.32, 1.1, -0.13), (0.32, 1.38, 0.13), 'pale', T(260 if i != 2 else 340), 0.006, limb(UPPER))
-    head = lambda f, mat, n, step=0.005, r=0.2: g.sdf(f, tuple(SKULL - r), tuple(SKULL + r), mat, T(n), step, HEAD)
-    head(helmet, 'team' if i != 1 else 'dark', 620)
-    head(lambda p: np.maximum(np.maximum(dome(p, -0.005), -0.142 - S(p)[:, 1]), S(p)[:, 1] - 0.01), 'dark', 200)  # balaclava
-    head(jaw, 'pale' if i in (0, 2) else 'armour', 300, 0.004)
-    if i == 0:  # Comet: a runner. Narrow bright visor, swept fins, a short scarf.
-        head(visor, 'visor', 150); head(lambda p: slit(p, 0.0105, 0.0), 'glow', 90, 0.004); head(ears, 'dark', 130)
-        def fin(p): q = mirror(S(p)); return np.maximum(np.maximum(cone(q, (0.1, 0.02, 0.0), (0.07, 0.1, 0.155), 0.036, 0.004), np.abs(q[:, 0] - 0.112 + np.maximum(q[:, 2], 0) * 0.27) - 0.005), -dome(p, 0))
-        head(fin, 'pale', 130); head(lambda p: np.maximum(np.maximum(dome(p, 0.008), -dome(p, -0.004)), np.maximum(np.abs(S(p)[:, 0]) - 0.011, -(S(p)[:, 1] - 0.05))), 'glow', 90)
-        g.sdf(lambda p: join(0.02, *(ball(p, (0, 1.325 + 0.012 * j, 0.004), (0.093 - j * 0.004, 0.02, 0.088)) for j in range(3))) + 0.003 * np.sin(p[:, 0] * 90 + p[:, 1] * 160), (-0.13, 1.28, -0.12), (0.13, 1.4, 0.13), 'glow', T(200), 0.006, CHEST)
-        P, F, N = sheet(1.33, 1.02, 0.05, 0.075, 0.03, 8, 5, 0.006, 0.012); P = P + A(0.03, 0, 0.12); g.add(P, F, N, 'glow', np.full((len(P), 2), TAIL))
-    elif i == 1:  # Umbra: hood, mask and a long split coat.
-        head(hood, 'cloth', 620, 0.006); head(visor, 'visor', 150)
-        for y in (-0.017, 0.013): head(lambda p, y=y: slit(p, 0.0055, y, 0.062), 'glow', 70, 0.004)
-        g.sdf(lambda p: np.maximum(np.maximum(join(0.03, over(p, 0.014), cone(mirror(p), SH - ARM * 0.0, SH + ARM * 0.07, 0.085, 0.092)), -join(0.03, over(p, 0.0), cone(mirror(p), SH, SH + ARM * 0.14, 0.076, 0.08))), np.maximum(1.17 - p[:, 1] - np.abs(p[:, 0]) * 0.1, p[:, 1] - 1.33)), (-0.33, 1.1, -0.2), (0.33, 1.36, 0.2), 'team', T(420), 0.007, CHEST)
-        for s in (1, -1):
-            P, F, N = sheet(0.94, 0.30, 0.092, 0.135, 0.09, 12, 6, 0.007, 0.012); P = P * A(1, 1, 1) + A(0.1 * s, 0, 0.09); g.add(P, F, N, np.where(P[:, 1] < 0.335, M['glow'], M['team']), np.full((len(P), 2), TAIL))
-    elif i == 2:  # Beacon: a rescuer. Heavy plates, lamp on the brow, a pack with a light.
-        head(lambda p: visor(p, 0.036), 'visor', 150); head(lambda p: slit(p, 0.016, 0.0, 0.066), 'glow', 90, 0.004); head(ears, 'pale', 130)
-        head(lambda p: keep(np.maximum(dome(p, 0.012), -dome(p, -0.002)), np.maximum(np.abs(S(p)[:, 1] - 0.065) - 0.017, -0.05 + S(p)[:, 2]), 0.004), 'pale', 200)
-        head(lambda p: np.maximum(np.linalg.norm(S(p)[:, :2] - [0, 0.09], axis=1) - 0.021, np.abs(S(p)[:, 2] + 0.118) - 0.02), 'dark', 70, 0.004); head(lambda p: np.maximum(np.linalg.norm(S(p)[:, :2] - [0, 0.09], axis=1) - 0.0155, np.abs(S(p)[:, 2] + 0.121) - 0.0195), 'glow', 50, 0.004)
-        def pack(p): d = box(p, (0, 1.12, 0.185), (0.125, 0.145, 0.062), 0.028); d = join(0.006, d, box(p, (0, 1.045, 0.245), (0.09, 0.055, 0.022), 0.012), cone(mirror(p), (0.142, 1.0, 0.18), (0.142, 1.18, 0.18), 0.027, 0.027)); return cut(d, np.abs(p[:, 1] - 1.2) - 0.003, 0.003)
-        g.sdf(pack, (-0.2, 0.93, 0.1), (0.2, 1.3, 0.29), 'pale', T(420), 0.007, CHEST)
-        g.sdf(lambda p: np.maximum(np.linalg.norm(p[:, :2] - [0, 1.165], axis=1) - 0.034, np.abs(p[:, 2] - 0.247) - 0.008), (-0.06, 1.1, 0.22), (0.06, 1.23, 0.27), 'glow', T(70), 0.005, CHEST)
-    else:  # Lance: a scout. Open goggles, aerial, a spear case and a cape over one shoulder.
-        head(lambda p: visor(p, 0.034, 0.004), 'visor', 150); head(ears, 'dark', 130)
-        for s in (-1, 1): head(lambda p, s=s: np.maximum(np.abs(np.linalg.norm((S(p)[:, :2] - [0.04 * s, 0.004]) * [0.9, 1.25], axis=1) - 0.03) - 0.0035, np.maximum(np.maximum(dome(p, 0.009), -dome(p, -0.004)), S(p)[:, 2] + 0.03)), 'glow', 90, 0.0035)
-        head(lambda p: cone(S(p), (0.118, 0.02, 0.03), (0.112, 0.19, 0.075), 0.0042, 0.002), 'dark', 40, 0.004, 0.24)
-        a, b = A(-0.13, 1.34, 0.17), A(0.15, 0.9, 0.17)
-        g.sdf(lambda p: join(0.004, cone(p, a, b, 0.032, 0.032), *(cone(p, a + (b - a) * t, a + (b - a) * (t + 0.03), 0.037, 0.037) for t in (0.1, 0.5, 0.9))), (-0.2, 0.84, 0.1), (0.22, 1.42, 0.24), 'dark', T(200), 0.007, CHEST); g.sdf(lambda p: cone(p, a - (b - a) * 0.12, a, 0.006, 0.02), (-0.2, 1.3, 0.12), (-0.09, 1.44, 0.22), 'glow', T(50), 0.005, CHEST)
-        def cape(p): d = np.maximum(join(0.03, over(p, 0.018), cone(p, SH * [-1, 1, 1], SH * [-1, 1, 1] + ARM * [-0.17, 0.17, 0], 0.094, 0.106)), -join(0.03, over(p, 0.0), cone(p, SH * [-1, 1, 1], SH * [-1, 1, 1] + ARM * [-0.25, 0.25, 0], 0.078, 0.09))); return np.maximum(np.maximum(d, p[:, 0] - 0.05 - (p[:, 1] - 1.2) * 0.6), 1.08 - p[:, 1] - p[:, 0] * 0.12) + 0.0025 * np.sin(p[:, 0] * 70 + p[:, 2] * 40)
-        g.sdf(cape, (-0.36, 1.0, -0.2), (0.14, 1.36, 0.2), 'cloth', T(480), 0.006, CHEST)
-    return g.done()
-
-
-# --- first-person arms -------------------------------------------------------------------------------
-
-
-def arm():
-    """The right hand, closed on a grip. The origin is the middle of the palm. The left is its mirror image."""
-    g = Model(); wrist, elbow = A(0.036, -0.032, 0.062), A(0.17, -0.26, 0.37); d0 = (elbow - wrist) / np.linalg.norm(elbow - wrist)
-    def hand(p):
-        d = join(0.016, cone(p, (0.02, -0.016, 0.016), (0.021, -0.004, -0.026), 0.0255, 0.0225), cone(p, (0.02, -0.012, 0.012), wrist, 0.0255, 0.0265))
-        for i in range(4):
-            z = 0.024 - i * 0.0185; r = (0.0088, 0.0098, 0.0101, 0.0096)[i]; a, b, c, e = (0.026, 0.004, z), (0.012, -0.03, z - 0.003), (-0.017, -0.031, z - 0.005), (-0.029, -0.008, z - 0.005)
-            d = join(0.0045, d, cone(p, a, b, r * 1.14, r * 1.06), cone(p, b, c, r * 1.05, r), cone(p, c, e, r, r * 0.88), ball(p, b, r * 1.17))
-        d = join(0.006, d, cone(p, (0.02, 0.012, 0.014), (0.012, 0.031, -0.012), 0.0135, 0.0115), cone(p, (0.012, 0.031, -0.012), (-0.003, 0.035, -0.038), 0.0112, 0.0095))
-        return d + folds(p, wrist, d0, 0.03, 0.0014, 420)
-    g.sdf(hand, (-0.05, -0.08, -0.07), (0.09, 0.06, 0.11), 'glove', 2200, 0.0025, 0)
-    t = rot('z', -0.5)
-    g.sdf(lambda p: join(0.003, box(p, (0.0465, 0.002, 0.0), (0.0055, 0.0125, 0.03), 0.004, t), *(ball(p, (0.0405, 0.012 - 0.002 * abs(i - 1.5), 0.024 - i * 0.0185), (0.008, 0.0078, 0.0076)) for i in range(4))), (0.02, -0.03, -0.05), (0.07, 0.04, 0.05), 'dark', 420, 0.0025, 0)
-    up = A(0.5, 0.72, -0.2); up = up - d0 * (up @ d0); up /= np.linalg.norm(up)
-    band = lambda s0, s1, r: (lambda p: np.maximum(cone(p, wrist, elbow, 0.03, 0.055) - r, np.abs((p - wrist) @ d0 - (s0 + s1) / 2) - (s1 - s0) / 2))
-    g.sdf(band(0.0, 0.026, 0.0045), (0.0, -0.1, 0.02), (0.13, 0.04, 0.14), 'glow', 220, 0.003, 0)
-    g.sdf(lambda p: np.maximum(cone(p, wrist, elbow, 0.033, 0.062) + folds(p, wrist + d0 * 0.07, d0, 0.06, 0.0034, 150) + folds(p, wrist + d0 * 0.2, d0, 0.09, 0.005, 95) + folds(p, wrist + d0 * 0.34, d0, 0.09, 0.005, 95), 0.03 - (p - wrist) @ d0), (0.0, -0.36, 0.04), (0.27, 0.03, 0.46), 'sleeve', 1500, 0.005, 0)
-    g.sdf(lambda p: cut(np.maximum(cone(p, wrist, elbow, 0.041, 0.066), np.maximum(np.abs((p - wrist) @ d0 - 0.17) - 0.075, -((p - wrist) @ up - 0.016))), np.abs((p - wrist) @ d0 - 0.17) - 0.002, 0.002), (0.02, -0.25, 0.08), (0.24, 0.06, 0.36), 'pale', 320, 0.004, 0)
-    return g.done()
 
 
 # --- guns --------------------------------------------------------------------------------------------
@@ -536,12 +290,10 @@ def write(name, g):
 
 def build(job):
     bpy.ops.wm.read_factory_settings(use_empty=True)
-    if job == 'arm': return [('arm', shade(arm(), 0.05))]
-    if job < 8: return [(f"agent{job // 2}{'-low' if job % 2 else ''}", shade(agent(job // 2, 0.42 if job % 2 else 1), 0.16))]
-    return [(f'gun{job - 8}-{k}', shade(q, 0.03)) for k, q in (rifle, pistol, smg, shotgun, sniper)[job - 8]().items()]
+    return [(f'gun{job}-{k}', shade(q, 0.03)) for k, q in (rifle, pistol, smg, shotgun, sniper)[job]().items()]
 
 
-JOBS = ['arm', *range(13)]
+JOBS = list(range(5))
 if __name__ == '__main__':
     if len(sys.argv) > 2:  # a helper process: build one share of the jobs and leave the results in a file
         i, path = int(sys.argv[1]), sys.argv[2]

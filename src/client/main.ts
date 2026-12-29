@@ -10,6 +10,23 @@ import { AGENTS, ULT_COST } from '../sim/agents.ts';
 import { ready, skillOf } from '../sim/skills.ts';
 import { budget, canShop, dropNear, owns, priceOf } from '../sim/shop.ts';
 import { Sound } from './audio.ts';
+import face0 from './gen/face-0.webp';
+import face1 from './gen/face-1.webp';
+import face2 from './gen/face-2.webp';
+import face3 from './gen/face-3.webp';
+
+const FACES = [face0, face1, face2, face3];
+const face = (p: Player, cls = '') => { const i = document.createElement('img'); i.src = FACES[p.agent]; i.alt = ''; if (cls) i.className = cls; return i; };
+/** The kill emblem: a sun with one ray lit for each kill this round. */
+const RAYS = 5;
+function emblem(kills: number, head: boolean): void {
+  const ray = (k: number) => { const a = (k / RAYS) * Math.PI * 2 - Math.PI / 2, w = 0.26; const p = (r: number, d: number) => `${(Math.cos(a + d) * r).toFixed(1)},${(Math.sin(a + d) * r).toFixed(1)}`;
+    return `<path class="ray${k < kills ? ' on' : ''}${k === kills - 1 ? ' new' : ''}" d="M${p(30, -w)} L${p(36, -w * 0.55)} L${p(49, 0)} L${p(36, w * 0.55)} L${p(30, w)} Z"/>`; };
+  const svg = kill.querySelector('svg')!;
+  svg.innerHTML = `${Array.from({ length: RAYS }, (_, k) => ray(k)).join('')}<circle class="ring" r="26"/><circle class="core" r="19"/><path class="head" d="M0 -11 L3 -3 L11 0 L3 3 L0 11 L-3 3 L-11 0 L-3 -3 Z"/>`;
+  kill.querySelector('span')!.textContent = head ? 'HEADSHOT' : kills > 1 ? `${kills} DOWN` : 'DOWN';
+  svg.classList.toggle('headshot', head);
+}
 import { Body, useCoarseBodies } from './body.ts';
 import { Effects } from './effects.ts';
 import { Fighters, Flare, GroundGuns } from './fighters.ts';
@@ -174,9 +191,12 @@ function radios(name: string, value: string, set: (v: string) => void): void {
 }
 radios('quality', settings.quality, (v) => { settings.quality = v as Quality; });
 const agentRow = $('agents');
+// Interface sounds once audio is allowed to start.
+document.addEventListener('pointerover', (e) => { if ((e.target as Element).closest?.('button,label')) sound.tick(); });
+document.addEventListener('click', (e) => { if ((e.target as Element).closest?.('#menu button,#menu label')) sound.pick(); });
 AGENTS.forEach((a, i) => {
   const l = document.createElement('label');
-  l.innerHTML = `<input type="radio" name="agent" value="${i}">${a.name}`;
+  l.innerHTML = `<input type="radio" name="agent" value="${i}"><img src="${FACES[i]}" alt="">${a.name}`;
   agentRow.append(l);
 });
 function drawKit(): void {
@@ -369,6 +389,13 @@ function hud(dt: number): void {
 
   text('hp', String(Math.ceil(me.hp)));
   text('armour', me.shield ? `+${me.shield}` : '');
+  const bars = `${Math.ceil(me.hp)} ${me.shield}`;
+  if (shown.get('bars') !== bars) { shown.set('bars', bars); ($('hpbar').firstElementChild as HTMLElement).style.transform = `scaleX(${Math.min(1, Math.max(0, me.hp) / me.maxHp)})`; ($('shbar').firstElementChild as HTMLElement).style.transform = `scaleX(${Math.min(1, me.shield / 50)})`; toggle('life', 'low', me.hp <= 30); }
+  const crew = world.players.map((p) => `${p.team}${p.alive ? 1 : 0}${p.agent}`).join('');
+  if (shown.get('crew') !== crew) {
+    shown.set('crew', crew);
+    for (const [id, team] of [['crew-us', me.team], ['crew-them', 1 - me.team]] as const) $(id).replaceChildren(...world.players.filter((p) => p.team === team).map((p) => face(p, p.alive ? '' : 'down')));
+  }
   text('credits', `${money(me.credits)} credits`);
   text('us', String(m.score[me.team])); text('them', String(m.score[1 - me.team]));
   const left = Math.max(0, Math.ceil(m.timeLeft));
@@ -443,6 +470,7 @@ function handle(e: Heard, predicted = false): void {
     case 'hit': hit(e); return;
     case 'respawn': targets?.respawn(e.by); return;
     case 'round': {
+      streak = 0;
       if (net && world.match!.round === 1) stats.shots = stats.hits = stats.heads = stats.kills = 0;
       input.face(me.yaw); watching = ME; owed = 0;
       world.players.forEach((p, i) => { before[i] = poseOf(p); eyes[i] = eyeHeight(p); });
@@ -468,7 +496,8 @@ function handle(e: Heard, predicted = false): void {
     case 'exploded': effects.explode(e.x, e.z); heard(e.x, e.z, () => sound.explode()); if (!me.alive && watching === ME) replay(hurt, 'hit'); return;
     case 'planted': announce('Flare lit', `Site ${world.match!.flare.site}`); sound.planted(); return;
     case 'live': sound.equip(); return;
-    case 'defused': case 'drop': return;
+    case 'defused': return;
+    case 'drop': { const q = world.players[e.by]; heard(q.x, q.z, () => sound.drop()); return; }
     case 'bought': if (e.by === ME) sound.buy(); return;
     case 'sold': if (e.by === ME) sound.sell(); return;
     case 'refused':
@@ -534,7 +563,11 @@ function hit(e: Extract<Heard, { type: 'hit' }>): void {
   if (world.match && e.killed) {
     const row = document.createElement('div');
     const name = (p: Player) => { const s = document.createElement('b'); s.textContent = p.name; s.className = p.team === me.team ? 'ours' : 'theirs'; return s; };
-    row.append(...(by === victim ? [name(victim), ` fell to their own ${e.cause}`] : [name(by), ` ${e.cause}${head ? ' headshot' : ''} `, name(victim)]));
+    const gun = document.createElement('span'); gun.className = 'gun'; gun.textContent = e.cause;
+    if (head) gun.insertAdjacentHTML('beforeend', ' <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="7"/><path d="M12 2v5M12 17v5M2 12h5M17 12h5"/></svg>');
+    row.className = by.team === me.team ? 'ours-kill' : 'theirs-kill';
+    if (by.id === ME || victim.id === ME) row.classList.add('mine');
+    row.append(...(by === victim ? [face(victim, 'by'), name(victim), gun] : [face(by, 'by'), name(by), gun, name(victim), face(victim)]));
     feed.append(row);
     while (feed.childElementCount > 4) feed.firstElementChild!.remove();
     setTimeout(() => row.remove(), 5000);
@@ -545,9 +578,9 @@ function hit(e: Extract<Heard, { type: 'hit' }>): void {
   sound.hit(head);
   replay(marker, e.killed ? 'kill' : head ? 'head' : 'hit');
   if (!e.killed) return;
-  stats.kills++; streak = streakLeft > 0 ? streak + 1 : 1; streakLeft = 5;
+  stats.kills++; streak = world.match || streakLeft > 0 ? streak + 1 : 1; streakLeft = 5; // in a match the count runs for the round
   sound.kill(streak);
-  kill.textContent = `${head ? 'Headshot' : 'Down'}${streak > 1 ? ` ×${streak}` : ''}`;
+  emblem(streak, head);
   replay(kill, 'show');
 }
 
