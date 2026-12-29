@@ -70,14 +70,16 @@ print('low triangles', sum(tris(o) for o in lows), 'high', sum(tris(o) for o in 
 
 # One mesh, one UV layout for every part.
 select(lows); bpy.ops.object.join(); low = bpy.context.object; low.name = 'pistol_low'
+# Its own axes become the gun's, so the object-space normal bake below lines up with the vertices.
+bpy.ops.object.transform_apply(location=True, rotation=True, scale=True)
 bpy.ops.object.mode_set(mode='EDIT'); bpy.ops.mesh.select_all(action='SELECT')
 bpy.ops.mesh.remove_doubles(threshold=0.00002)
 bpy.ops.uv.smart_project(angle_limit=math.radians(55), island_margin=0.006, area_weight=0.0, scale_to_bounds=True)
 bpy.ops.object.mode_set(mode='OBJECT')
 bpy.ops.object.shade_smooth_by_angle(angle=math.radians(40))
 
-images = {k: bpy.data.images.new(k, SIZE, SIZE, alpha=False, float_buffer=k == 'normal') for k in ('color', 'rough', 'metal', 'ao', 'normal')}
-for k in ('rough', 'metal', 'ao', 'normal'): images[k].colorspace_settings.name = 'Non-Color'
+images = {k: bpy.data.images.new(k, SIZE, SIZE, alpha=False, float_buffer=k in ('normal', 'onormal')) for k in ('color', 'rough', 'metal', 'ao', 'normal', 'onormal')}
+for k in ('rough', 'metal', 'ao', 'normal', 'onormal'): images[k].colorspace_settings.name = 'Non-Color'
 targets = {}
 for m in low.data.materials:
     m.use_nodes = True; n = m.node_tree.nodes.new('ShaderNodeTexImage'); targets[m.name] = n; m.node_tree.nodes.active = n
@@ -108,6 +110,8 @@ def with_emission(socket_name, done):
 
 
 bake('NORMAL', images['normal'], 4, normal_space='TANGENT')
+# The game's own gun frame: x to the right, y up, z back towards the shooter (Blender: x to the muzzle, y left, z up).
+bake('NORMAL', images['onormal'], 4, normal_space='OBJECT', normal_r='NEG_Y', normal_g='POS_Z', normal_b='NEG_X')
 bake('DIFFUSE', images['color'], 8, pass_filter={'COLOR'})
 bake('ROUGHNESS', images['rough'], 4)
 with_emission('Metallic', lambda: bake('EMIT', images['metal'], 2))
@@ -152,6 +156,36 @@ for g in PARTS:
     select(mine); bpy.ops.object.join(); p = bpy.context.object; p.name = g; p.data.materials.clear(); p.data.materials.append(mat)
     bpy.ops.object.origin_set(type='ORIGIN_GEOMETRY', center='BOUNDS'); pieces.append(p)
 for h in highs: h.hide_render = True; h.hide_set(True)
+
+GAME = Path(args[args.index('--game') + 1]) if '--game' in args else None
+if GAME:
+    # For the first-person view: every piece as plain arrays in the gun frame, placed so the grip sits where the hands expect it.
+    import json
+    from PIL import Image
+    SHIFT = np.array([0, -0.005, -0.058])
+    table, blob = {}, bytearray()
+    for p in pieces:
+        me = p.data; me.calc_loop_triangles(); w = np.array(p.matrix_world)
+        tri = np.array([lt.loops[:] for lt in me.loop_triangles]).ravel()
+        vi = np.array([me.loops[i].vertex_index for i in tri]); co = np.array([v.co[:] for v in me.vertices])[vi]
+        co = co @ w[:3, :3].T + w[:3, 3]
+        nr = np.array([me.corner_normals[i].vector[:] for i in tri]) @ w[:3, :3].T
+        uv = np.array([me.uv_layers.active.data[i].uv[:] for i in tri])
+        G = lambda a: np.column_stack([-a[:, 1], a[:, 2], -a[:, 0]])
+        P, N = G(co) + SHIFT, G(nr); N /= np.linalg.norm(N, axis=1, keepdims=True)
+        key = np.round(np.column_stack([P * 1e5, N * 1e3, uv * 1e4])).astype(np.int64)
+        uniq, first, inv = np.unique(key, axis=0, return_index=True, return_inverse=True)
+        vert = np.column_stack([P[first], N[first], uv[first]]).astype('<f4')
+        table[p.name.split('.')[0]] = dict(at=len(blob), vertices=len(first), index=len(inv)); blob += vert.tobytes() + inv.astype('<u2').tobytes()
+        while len(blob) % 4: blob += b'\0'
+    (GAME / 'pistol.bin').write_bytes(bytes(blob)); (GAME / 'pistol.json').write_text(json.dumps(table))
+    def picture(a, name, q):
+        Image.fromarray((np.clip(a[::-1], 0, 1) * 255).astype(np.uint8)).resize((1024, 1024), Image.LANCZOS).save(GAME / f'pistol-{name}.webp', quality=q, method=6)
+    picture(color, 'c', 88)  # already stored as sRGB bytes
+    sm = np.zeros((SIZE, SIZE, 3), np.float32); sm[..., 0] = mr[..., 1]; sm[..., 1] = mr[..., 2]; sm[..., 2] = ao[..., 0]
+    picture(sm, 's', 90); picture(arr(images['onormal'])[..., :3], 'n', 94)
+    print('game pistol', table, len(blob) // 1024, 'KB')
+
 select(pieces)
 bpy.ops.export_scene.gltf(filepath=str(OUT / 'pistol_game.glb'), export_format='GLB', use_selection=True, export_apply=True, export_yup=True)
 print('pieces', sorted(p.name for p in pieces), 'triangles', sum(tris(p) for p in pieces), 'glb', (OUT / 'pistol_game.glb').stat().st_size // 1024, 'KB')

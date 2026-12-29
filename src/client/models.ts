@@ -8,6 +8,11 @@ import modelBytes from './gen/models.bin';
 import modelTable from './gen/models.json';
 import peopleBytes from './gen/people.bin';
 import peopleTable from './gen/people.json';
+import pistolBytes from './gen/pistol.bin';
+import pistolTable from './gen/pistol.json';
+import pistolColour from './gen/pistol-c.webp';
+import pistolSurface from './gen/pistol-s.webp';
+import pistolNormals from './gen/pistol-n.webp';
 import c0 from './gen/agent-0.webp';
 import c1 from './gen/agent-1.webp';
 import c2 from './gen/agent-2.webp';
@@ -296,4 +301,45 @@ export class Hand {
     }
     this.geometry.attributes.position.needsUpdate = this.geometry.attributes.normal.needsUpdate = this.geometry.attributes.bend.needsUpdate = true;
   }
+}
+
+/** The pistol from scripts/bake/pistol_game.py: its moving pieces, and one painted material with baked detail. */
+
+export function pistolPart(name: string): THREE.BufferGeometry | null {
+  const m = (pistolTable as Record<string, { at: number; vertices: number; index: number }>)[name];
+  if (!m) return null;
+  const v = new Float32Array(pistolBytes.buffer.slice(pistolBytes.byteOffset + m.at, pistolBytes.byteOffset + m.at + m.vertices * 32));
+  const idx = new Uint16Array(pistolBytes.buffer.slice(pistolBytes.byteOffset + m.at + m.vertices * 32, pistolBytes.byteOffset + m.at + m.vertices * 32 + m.index * 2));
+  const g = new THREE.BufferGeometry(), buf = new THREE.InterleavedBuffer(v, 8);
+  g.setAttribute('position', new THREE.InterleavedBufferAttribute(buf, 3, 0));
+  g.setAttribute('normal', new THREE.InterleavedBufferAttribute(buf, 3, 3));
+  g.setAttribute('uv', new THREE.InterleavedBufferAttribute(buf, 2, 6));
+  g.setIndex(new THREE.BufferAttribute(idx, 1));
+  return g;
+}
+
+/** Lit the same way as the other guns in the hands, but reading colour, roughness, metal, shadowing and surface detail from pictures. */
+export function pistolMaterial(probe: { value: THREE.Vector2 }): THREE.ShaderMaterial {
+  const tex = (src: string, colour: boolean) => { const t = new THREE.TextureLoader().load(src); t.colorSpace = colour ? THREE.SRGBColorSpace : THREE.NoColorSpace; t.anisotropy = 4; return t; };
+  return new THREE.ShaderMaterial({
+    uniforms: { ...sunlight, probe, flash: { value: 0 }, colour: { value: tex(pistolColour, true) }, surface: { value: tex(pistolSurface, false) }, normals: { value: tex(pistolNormals, false) } },
+    vertexShader: `
+      varying vec3 vP; varying vec2 vUv; varying mat3 vTurn;
+      void main(){ vUv=uv; vec4 w=modelMatrix*vec4(position,1.); vP=w.xyz; vTurn=mat3(modelMatrix); gl_Position=projectionMatrix*viewMatrix*w; }`,
+    fragmentShader: `
+      uniform sampler2D colour, surface, normals; uniform vec2 probe; uniform float flash;
+      varying vec3 vP; varying vec2 vUv; varying mat3 vTurn;
+      ${LIGHT_GLSL}
+      void main(){
+        vec3 albedo=texture2D(colour,vUv).rgb, s=texture2D(surface,vUv).rgb, N=normalize(vTurn*(texture2D(normals,vUv).xyz*2.-1.));
+        vec3 V=normalize(cameraPosition-vP);
+        vec3 up=mix(vec3(.36,.35,.34),vec3(.70,.82,.88),probe.y), down=mix(vec3(.24,.20,.17),vec3(.50,.40,.31),max(probe.x,probe.y*.6));
+        vec3 ambient=mix(down,up,smoothstep(-1.,1.,N.y))*(.35+.65*s.b);
+        vec3 c=shade(albedo,N,V,clamp(s.r,.1,1.),s.g,ambient,probe.x*(.5+.5*s.b));
+        c+=vec3(1.,.95,.9)*flash;
+        gl_FragColor=vec4(c,1.);
+        #include <tonemapping_fragment>
+        #include <colorspace_fragment>
+      }`,
+  });
 }

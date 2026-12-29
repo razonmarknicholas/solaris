@@ -5,7 +5,7 @@ import { GLOW } from './palette.ts';
 import type { GameMap } from '../sim/map.ts';
 import type { Player } from '../sim/world.ts';
 import type { Skill } from '../sim/agents.ts';
-import { HOLDS, Hand, KIND, Probe, modelMaterial, part, personMaterial } from './models.ts';
+import { HOLDS, Hand, KIND, Probe, modelMaterial, part, personMaterial, pistolMaterial, pistolPart } from './models.ts';
 import type { Fingers } from './models.ts';
 import { Particles, RING, STAR, STREAK } from './particles.ts';
 
@@ -64,6 +64,13 @@ export class ViewModel {
   constructor() {
     const mesh = (name: string) => new THREE.Mesh(part(name), this.mat);
     this.guns = WEAPONS.map((_, i) => { const g = { root: new THREE.Group(), mag: mesh(`gun${i}-mag`), slide: mesh(`gun${i}-slide`) }; g.root.add(mesh(`gun${i}-body`), g.mag, g.slide); return g; });
+    // The pistol has its own painted model: frame, slide with its hammer, magazine and trigger as separate pieces.
+    if (pistolPart('frame')) {
+      const look = pistolMaterial(this.mat.uniforms.probe as { value: THREE.Vector2 }), piece = (n: string) => new THREE.Mesh(pistolPart(n)!, look);
+      const g = this.guns[1]; g.root.clear(); g.slide = new THREE.Group(); g.mag = new THREE.Group();
+      g.slide.add(piece('slide'), piece('hammer')); g.mag.add(piece('magazine'));
+      g.root.add(piece('frame'), piece('barrel'), piece('trigger'), g.slide, g.mag);
+    }
     this.left = new THREE.Mesh(part('arm0'), personMaterial(0, '#fff', true)); this.right = new THREE.Mesh(part('arm0'), this.left.material);
     this.left.rotation.order = this.right.rotation.order = 'YXZ';
     this.left.scale.x = -1;
