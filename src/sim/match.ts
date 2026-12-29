@@ -5,12 +5,15 @@ import type { GameMap } from './map.ts';
 import { botsBuy, dropGun, earn, strip } from './shop.ts';
 import { makePlayer, random, refill } from './state.ts';
 import type { GameEvent, Match, Player, Reason, World } from './state.ts';
+import { AGENTS } from './agents.ts';
+import { gainUlt } from './combat.ts';
+import { calm } from './skills.ts';
 import { newMind, planRound } from './bots.ts';
 
-const NAMES = ['Tala', 'Sinag', 'Alon', 'Kidlat', 'Hiraya', 'Bituin', 'Dagat', 'Habagat', 'Amihan', 'Ulap'];
+const NAMES = ['Vale', 'Orion', 'Rook', 'Juno', 'Atlas', 'Wren', 'Finch', 'Cassia', 'Hollis', 'Ash'];
 
 /** Player 0 is the human unless `humans` is 0. The human's team is always team 0. */
-export function createMatch(map: GameMap, opts: { seed: number; skill: number; humans?: 0 | 1 }): World {
+export function createMatch(map: GameMap, opts: { seed: number; skill: number; humans?: 0 | 1; agent?: number }): World {
   const match: Match = {
     phase: 'prep', timeLeft: 0, round: 0, score: [0, 0], attackers: 0,
     flare: { state: 'carried', carrier: -1, x: 0, z: 0, site: 'A' },
@@ -22,10 +25,14 @@ export function createMatch(map: GameMap, opts: { seed: number; skill: number; h
     const p = makePlayer(id, human ? 'human' : 'bot', 0, 0);
     p.name = human ? 'You' : NAMES[id];
     p.team = id < MATCH.teamSize ? 0 : 1;
+    // One of each agent per team, plus one repeat. The human's pick comes first and the bots fill in.
+    const seat = id % MATCH.teamSize, pick = id < MATCH.teamSize ? opts.agent ?? 0 : opts.seed;
+    p.agent = (pick + seat) % AGENTS.length;
+    p.ult = 0;
     p.rng = (p.rng ^ Math.imul(opts.seed, 0x85ebca6b)) >>> 0;
     players.push(p);
   }
-  const world: World = { tick: 0, map, players, match };
+  const world: World = { tick: 0, map, players, fields: [], nextField: 1, match };
   startRound(world, []);
   return world;
 }
@@ -41,20 +48,21 @@ function startRound(world: World, events: GameEvent[]): void {
   const m = world.match!;
   m.round++;
   if (m.round === MATCH.half + 1) m.attackers = 1 - m.attackers;
-  m.phase = 'prep'; m.timeLeft = MATCH.prep; m.winner = -1; m.alert = null; m.drops = [];
+  m.phase = 'prep'; m.timeLeft = MATCH.prep; m.winner = -1; m.alert = null; m.drops = []; world.fields = [];
   const reset = m.round === 1 || m.round === MATCH.half + 1, decider = m.round === MATCH.half * 2 + 1;
   if (reset || decider) m.losses = [0, 0];
   const seats = [0, 0];
   for (const p of world.players) {
     const attack = isAttacker(world, p);
     if (reset || decider) { strip(p); p.credits = decider ? MONEY.decider : MONEY.start; }
-    p.receipt = { gun: null, shield: null };
+    p.receipt = { gun: null, shield: null, skill: null };
+    p.charges[0] = 1;
     refill(p);
     const spot = (attack ? world.map.attackSpawns : world.map.defendSpawns)[seats[p.team]++];
     Object.assign(p, {
       x: spot.x, y: 0, z: spot.z, vx: 0, vy: 0, vz: 0, yaw: attack ? 0 : Math.PI, pitch: 0, grounded: true, crouch: 0,
       hp: p.maxHp, alive: true, slot: p.guns[0] < 0 ? 1 : 0, scope: 0, cooldown: 0, reloading: 0, equipping: 0,
-      heat: 0, using: 0, mind: p.kind === 'bot' ? newMind(attack ? 0 : Math.PI) : null,
+      heat: 0, using: 0, ...calm, mind: p.kind === 'bot' ? newMind(attack ? 0 : Math.PI) : null,
     });
   }
   // A human on the attacking side carries first; otherwise a random attacker does.
@@ -95,9 +103,11 @@ export function runUse(world: World, p: Player, held: boolean, events: GameEvent
     m.flare = { state: 'planted', carrier: -1, x: p.x, z: p.z, site: letterAt(world.map, p.x, p.z) as 'A' | 'B' };
     m.phase = 'planted'; m.timeLeft = MATCH.fuse;
     for (const o of world.players) if (o.team === p.team) earn(o, MONEY.plant);
+    gainUlt(p);
     events.push({ type: 'planted', by: p.id });
   } else if (action === 'defuse' && p.using >= MATCH.defuse) {
     m.flare.state = 'defused';
+    gainUlt(p);
     events.push({ type: 'defused', by: p.id });
     endRound(world, p.team, 'defused', events);
   }
@@ -107,6 +117,8 @@ export function runUse(world: World, p: Player, held: boolean, events: GameEvent
 export function fell(world: World, p: Player, events: GameEvent[]): void {
   p.deaths++; p.using = 0;
   if (!world.match) return;
+  gainUlt(p);
+  Object.assign(p, calm);
   dropGun(world, p, 0, events);
   strip(p);
   const f = world.match.flare;

@@ -1,12 +1,16 @@
 // The one function that advances the game. No DOM, no Three.js, no clock:
 // the same code runs in the browser today and on a dedicated server later.
-import { BODY, MONEY, MOVE, SCOPE_TIME, TARGET_RESPAWN, TICK, damageAt, recoil } from './rules.ts';
+import { BODY, MOVE, SCOPE_TIME, TICK, damageAt, recoil } from './rules.ts';
 import type { WeaponDef } from './rules.ts';
 import type { GameMap } from './map.ts';
 import { CELL, WALL_HEIGHT, cellHeight, raycastMap } from './map.ts';
 import { hear, think } from './bots.ts';
-import { fell, inOwnZone, runMatch, runUse } from './match.ts';
-import { buy, dropGun, earn, hold, runDrops } from './shop.ts';
+import { inOwnZone, runMatch, runUse } from './match.ts';
+import { SKILL } from './agents.ts';
+import { enemies, hurt } from './combat.ts';
+import { rayBarrier } from './sight.ts';
+import { cast, pushOffBarriers, runFields, runStatus } from './skills.ts';
+import { buy, dropGun, hold, runDrops } from './shop.ts';
 import { DEG, IDLE, eyeHeight, random, spreadOf, weaponOf } from './state.ts';
 import type { Command, GameEvent, Player, World, Zone } from './state.ts';
 
@@ -29,6 +33,8 @@ export function step(world: World, commands: ReadonlyMap<number, Command>): Game
     if (cmd.buy >= 0) buy(world, p, cmd.buy, events);
     p.yaw = cmd.yaw;
     p.pitch = cmd.pitch;
+    runStatus(p);
+    if (cmd.cast) cast(world, p, cmd.cast, cmd.moveX, cmd.moveY, events);
     move(world, p, cmd, events);
     if (p.kind !== 'target') useWeapon(world, p, cmd, events);
     if (world.match) {
@@ -38,6 +44,7 @@ export function step(world: World, commands: ReadonlyMap<number, Command>): Game
       p.useHeld = cmd.use;
     }
   }
+  runFields(world, events);
   if (world.match) { hear(world, events); runMatch(world, events); }
   world.tick++;
   return events;
@@ -71,6 +78,8 @@ function move(world: World, p: Player, cmd: Command, events: GameEvent[]): void 
   const push = Math.hypot(wx, wz);
   let top = MOVE.runSpeed * weaponOf(p).moveScale;
   top *= 1 - 0.5 * p.scope;
+  if (p.stun > 0) top *= SKILL.shock.slow;
+  if (p.rush > 0) top *= SKILL.overdrive.speed;
   if (cmd.walk) top *= MOVE.walkScale;
   top *= 1 + (MOVE.crouchScale - 1) * p.crouch;
   const wish = top * push;
@@ -90,8 +99,13 @@ function move(world: World, p: Player, cmd: Command, events: GameEvent[]): void 
     const add = Math.min(missing, (p.grounded ? MOVE.accel : MOVE.airAccel) * MOVE.runSpeed * TICK);
     p.vx += wx * add; p.vz += wz * add;
   }
-  const speed = Math.hypot(p.vx, p.vz), cap = MOVE.runSpeed * 1.06;
-  if (speed > cap) { p.vx *= cap / speed; p.vz *= cap / speed; }
+  const speed = Math.hypot(p.vx, p.vz), cap = MOVE.runSpeed * (p.rush > 0 ? 1.3 : 1.06);
+  if (p.dash > 0) {
+    p.dash -= TICK;
+    // Leave the dash at running speed instead of flying on.
+    const v = p.dash > 0 ? SKILL.dash.speed : MOVE.runSpeed;
+    p.vx = p.dashX * v; p.vz = p.dashZ * v;
+  } else if (speed > cap) { p.vx *= cap / speed; p.vz *= cap / speed; }
 
   p.jumpBuffer = cmd.jump && !p.jumpHeld ? MOVE.jumpBuffer : p.jumpBuffer - TICK;
   p.jumpHeld = cmd.jump;
@@ -102,6 +116,7 @@ function move(world: World, p: Player, cmd: Command, events: GameEvent[]): void 
 
   p.x += p.vx * TICK; p.z += p.vz * TICK;
   separate(world, p);
+  pushOffBarriers(world, p);
   collide(world, p);
 
   const falling = p.vy;
@@ -196,7 +211,7 @@ function useWeapon(world: World, p: Player, cmd: Command, events: GameEvent[]): 
   p.scope = approach(p.scope, w.zoom && cmd.aim && p.reloading <= 0 && p.equipping <= 0 ? 1 : 0, TICK / SCOPE_TIME);
 
   if (p.reloading > 0) {
-    p.reloading -= TICK;
+    p.reloading -= TICK * (p.rush > 0 ? 2 : 1);
     if (p.reloading > 0) return;
     p.reloading = 0; p.ammo[p.slot] = w.mag;
     events.push({ type: 'reloaded', by: p.id });
@@ -230,11 +245,12 @@ function shoot(world: World, p: Player, w: WeaponDef, events: GameEvent[]): void
     const pitch = p.pitch + (kick.up + Math.sin(turn) * cone) * DEG;
     const dx = -Math.sin(yaw) * Math.cos(pitch), dy = Math.sin(pitch), dz = -Math.cos(yaw) * Math.cos(pitch);
     const wall = raycastMap(world.map, ox, oy, oz, dx, dy, dz, w.range);
-    let best = wall ? wall.t : w.range;
+    const shield = rayBarrier(world, ox, oy, oz, dx, dy, dz, wall ? wall.t : w.range);
+    let best = shield ? shield.t : wall ? wall.t : w.range;
     let victim: Player | null = null, zone: Zone = 'body';
     for (const o of world.players) {
       // Bullets pass through teammates, so there is no friendly fire and no blocking.
-      if (o === p || !o.alive || (p.team >= 0 && o.team === p.team)) continue;
+      if (!o.alive || !enemies(p, o)) continue;
       const head = o.y + eyeHeight(o) + BODY.headAboveEye;
       const th = raySphere(ox - o.x, oy - head, oz - o.z, dx, dy, dz, BODY.headRadius);
       const tb = rayCapsule(ox - o.x, oy, oz - o.z, dx, dy, dz, BODY.bodyRadius, o.y, head - BODY.headRadius);
@@ -244,25 +260,16 @@ function shoot(world: World, p: Player, w: WeaponDef, events: GameEvent[]): void
     const x = ox + dx * best, y = oy + dy * best, z = oz + dz * best;
     events.push({
       type: 'shot', by: p.id, weapon, pellet, dx, dy, dz, x, y, z,
-      surface: victim || !wall ? null : { nx: wall.nx, ny: wall.ny, nz: wall.nz },
+      surface: victim || shield || !wall ? null : { nx: wall.nx, ny: wall.ny, nz: wall.nz },
     });
+    if (shield && !victim) shield.field.hp -= damageAt(w, best);
     if (!victim) continue;
     const damage = damageAt(w, best) * (zone === 'head' ? w.headMult : 1), sum = struck.get(victim);
     if (!sum) struck.set(victim, { zone, damage, x, y, z });
     else { sum.damage += damage; if (zone === 'head') sum.zone = 'head'; }
   }
 
-  for (const [victim, { zone, damage: raw, x, y, z }] of struck) {
-    const damage = Math.round(raw), soaked = Math.min(victim.shield, damage);
-    victim.shield -= soaked;
-    victim.hp = Math.max(0, victim.hp - (damage - soaked));
-    const killed = victim.hp === 0;
-    events.push({ type: 'hit', by: p.id, target: victim.id, weapon, zone, damage, killed, x, y, z });
-    if (!killed) continue;
-    victim.alive = false; victim.respawnIn = TARGET_RESPAWN; p.kills++;
-    if (world.match) earn(p, MONEY.kill);
-    fell(world, victim, events);
-  }
+  for (const [victim, hit] of struck) hurt(world, p, victim, hit.damage, w.name, hit.zone, hit, events);
 }
 
 /** Distance to a sphere at the origin, Infinity on a miss. */

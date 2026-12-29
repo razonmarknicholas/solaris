@@ -120,13 +120,15 @@ export const WEAPONS: readonly WeaponDef[] = [
 export const PISTOL = 1;
 export const SCOPE_TIME = 0.2;
 
-export type Item = { kind: 'gun'; name: string; price: number; weapon: number } | { kind: 'shield'; name: string; price: number; amount: number };
+export type Item = { kind: 'skill'; name: string; price: number } | { kind: 'gun'; name: string; price: number; weapon: number } | { kind: 'shield'; name: string; price: number; amount: number };
 const forSale = (weapon: number): Item => ({ kind: 'gun', name: WEAPONS[weapon].name, price: WEAPONS[weapon].price, weapon });
 /** A Command buys by index into this list. */
 export const SHOP: readonly Item[] = [
   forSale(2), forSale(3), forSale(0), forSale(4),
   { kind: 'shield', name: 'Light shield', price: 400, amount: 25 },
   { kind: 'shield', name: 'Heavy shield', price: 1000, amount: 50 },
+  // Name and price depend on the agent; see priceOf in shop.ts.
+  { kind: 'skill', name: 'Skill', price: 0 },
 ];
 
 export const MONEY = {

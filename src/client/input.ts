@@ -1,11 +1,11 @@
 // Turns mouse, keyboard and touch into one Command per simulation tick.
 import type { Command } from '../sim/world.ts';
 
-type Action = 'forward' | 'back' | 'left' | 'right' | 'jump' | 'crouch' | 'walk' | 'reload' | 'use' | 'drop' | 'shop' | 'scores' | 'slot0' | 'slot1';
+type Action = 'forward' | 'back' | 'left' | 'right' | 'jump' | 'crouch' | 'walk' | 'reload' | 'use' | 'drop' | 'shop' | 'scores' | 'slot0' | 'slot1' | 'skill1' | 'skill2' | 'skill3';
 // Crouch is C and not Ctrl, because Ctrl+W would close the browser tab.
 const KEYS: Record<string, Action> = {
   KeyW: 'forward', KeyS: 'back', KeyA: 'left', KeyD: 'right', ArrowUp: 'forward', ArrowDown: 'back', ArrowLeft: 'left', ArrowRight: 'right',
-  Space: 'jump', KeyC: 'crouch', ShiftLeft: 'walk', KeyR: 'reload', KeyF: 'use', KeyE: 'use', Tab: 'scores', KeyG: 'drop', KeyB: 'shop', Digit1: 'slot0', Digit2: 'slot1',
+  Space: 'jump', KeyC: 'crouch', ShiftLeft: 'walk', KeyR: 'reload', KeyF: 'use', KeyQ: 'skill1', KeyE: 'skill2', KeyX: 'skill3', Tab: 'scores', KeyG: 'drop', KeyB: 'shop', Digit1: 'slot0', Digit2: 'slot1',
 };
 const MOUSE_RADIANS = 0.00122, TOUCH_RADIANS = 0.0048, STICK = 52;
 
@@ -20,6 +20,11 @@ export class Input {
   onPause: () => void = () => {};
   onShop: (open: boolean) => void = () => {};
   onTouchMode: () => void = () => {};
+  /** A skill key was pressed. The game decides whether it fires at once or is armed first. */
+  onSkill: (slot: number) => void = () => {};
+  /** The skill waiting for a click, or 0. */
+  armed = 0;
+  private wantCast = 0;
   get showScores(): boolean { return this.held.has('scores'); }
 
   private held = new Set<Action>();
@@ -64,9 +69,9 @@ export class Input {
       if (!this.active || this.shopping || this.touch) return;
       e.preventDefault();
       if (!this.locked) void this.lock(0);
-      if (e.button === 2) this.aiming = true;
+      if (e.button === 2) { if (this.armed) this.armed = 0; else this.aiming = true; }
       if (e.button !== 0) return;
-      this.firing = true; this.tapped.add('fire');
+      this.trigger();
     });
     addEventListener('mouseup', (e) => {
       if (this.touch) return;
@@ -95,10 +100,16 @@ export class Input {
   /** Open or close the shop. The cursor is freed while it is open; walking still works. */
   shop(open: boolean): void {
     if (open === this.shopping || (open && !this.active)) return;
-    this.shopping = open; this.firing = this.aiming = false; this.edge = 0;
+    this.shopping = open; this.armed = 0; this.firing = this.aiming = false; this.edge = 0;
     this.onShop(open);
     if (this.touch) return;
     if (open) { if (this.locked) document.exitPointerLock(); } else void this.lock(0);
+  }
+  cast(slot: number): void { this.wantCast = slot; this.armed = 0; }
+  /** The fire button: uses the armed skill if there is one. */
+  private trigger(): void {
+    if (this.armed) this.cast(this.armed);
+    else { this.firing = true; this.tapped.add('fire'); }
   }
   purchase(item: number): void { this.want = item; }
   throwGun(): void { this.tapped.add('drop'); }
@@ -131,6 +142,8 @@ export class Input {
   }
 
   private press(a: Action): void {
+    if (a.startsWith('skill')) { this.onSkill(Number(a[5])); return; }
+    if (a.startsWith('slot')) this.armed = 0;
     this.tapped.add(a);
     if (a === 'slot0') this.wantSlot = 0;
     if (a === 'slot1') this.wantSlot = 1;
@@ -138,11 +151,11 @@ export class Input {
 
   private release(): void {
     this.held.clear(); this.tapped.clear();
-    this.firing = this.aiming = this.crouchToggle = false; this.want = -1; this.stickX = this.stickY = this.edge = 0; this.wantSlot = -1;
+    this.firing = this.aiming = this.crouchToggle = false; this.want = -1; this.armed = this.wantCast = 0; this.stickX = this.stickY = this.edge = 0; this.wantSlot = -1;
   }
 
   /** Face a new way, for example at the start of a round. */
-  face(yaw: number): void { this.yaw = yaw; this.pitch = 0; this.crouchToggle = false; document.getElementById('t-crouch')!.classList.remove('on'); }
+  face(yaw: number): void { this.yaw = yaw; this.pitch = 0; this.crouchToggle = false; this.armed = 0; document.getElementById('t-crouch')!.classList.remove('on'); }
 
   /** Without pointer lock the cursor stops at the screen edge, so keep turning there. */
   frame(dt: number): void { if (this.edge) this.yaw -= this.edge * dt * 2.4; }
@@ -155,8 +168,9 @@ export class Input {
       yaw: this.yaw, pitch: this.pitch,
       jump: !!on('jump'), crouch: !!on('crouch') || this.crouchToggle, walk: !!on('walk'),
       fire: this.firing || this.tapped.has('fire'), reload: !!on('reload'), use: !!on('use'), slot: this.wantSlot,
-      aim: this.aiming, drop: this.tapped.has('drop'), buy: this.want,
+      aim: this.aiming, drop: this.tapped.has('drop'), buy: this.want, cast: this.wantCast,
     };
+    this.wantCast = 0;
     this.tapped.clear();
     this.wantSlot = this.want = -1;
     return c;
@@ -175,6 +189,7 @@ export class Input {
       if (button === 'jump') this.press('jump');
       else if (button === 'reload') this.press('reload');
       else if (button === 'swap') this.press(this.current ? 'slot0' : 'slot1');
+      else if (button?.startsWith('skill')) this.press(button as Action);
       else if (button === 'crouch') { this.crouchToggle = !this.crouchToggle; crouch.classList.toggle('on', this.crouchToggle); }
       else if (button === 'pause' || button === 'shop') return; // these open a panel, so they wait for the click below
       else if (button === 'scope') this.aiming = !this.aiming;
@@ -182,7 +197,7 @@ export class Input {
         const role = button === 'fire' || button === 'use' ? button : e.clientX < innerWidth * 0.42 ? 'stick' : 'look';
         if (role === 'stick' && [...fingers.values()].some((f) => f.role === 'stick')) return;
         fingers.set(e.pointerId, { role, x: e.clientX, y: e.clientY });
-        if (role === 'fire') { this.firing = true; this.tapped.add('fire'); }
+        if (role === 'fire') this.trigger();
         if (role === 'use') this.held.add('use');
         if (role === 'stick') { stick.style.left = `${e.clientX}px`; stick.style.top = `${e.clientY}px`; stick.classList.add('on'); }
       }

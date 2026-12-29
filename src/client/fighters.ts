@@ -2,6 +2,7 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { BODY, WEAPONS } from '../sim/rules.ts';
+import { AGENTS } from '../sim/agents.ts';
 import { cellAt } from '../sim/map.ts';
 import type { World } from '../sim/world.ts';
 import { blob } from './targets.ts';
@@ -43,7 +44,7 @@ function torso(team: string): THREE.BufferGeometry {
   ])!;
 }
 /** Origin at the head centre, the same sphere the bullets test. */
-function head(team: string): THREE.BufferGeometry {
+function head(team: string, agent: number): THREE.BufferGeometry {
   const r = BODY.headRadius;
   return mergeGeometries([
     // The head is all team colour: pale heads vanish against pale stone.
@@ -51,7 +52,17 @@ function head(team: string): THREE.BufferGeometry {
     ball(r * 0.8, r * 0.36, r * 0.4, 0, 0.012, -r * 0.62, INK),
     paint(new THREE.TorusGeometry(r * 0.93, 0.022, 8, 24).rotateY(Math.PI / 2).scale(1, 1.03, 1.0), BONE),
     limb([0, -r * 0.8, 0], [0, -r * 1.25, 0.01], 0.055, INK),
+    ...crest(agent, r),
   ])!;
+}
+/** Thin pieces only: nothing here is part of the hitbox, so nothing should look like a bigger head. */
+function crest(agent: number, r: number): THREE.BufferGeometry[] {
+  switch (agent) {
+    case 0: return [-1, 1].map((s) => paint(new THREE.ConeGeometry(0.035, 0.26, 8).rotateX(1.15).translate(s * r * 0.75, r * 0.55, r * 0.75), BONE)); // swept fins
+    case 1: return [paint(new THREE.TorusGeometry(r * 1.12, 0.014, 6, 28).translate(0, r * 0.25, r * 0.55), INK)]; // eclipse ring behind the head
+    case 2: return [ball(0.05, 0.05, 0.05, 0, r * 1.12, 0, BONE), paint(new THREE.CylinderGeometry(0.075, 0.1, 0.035, 12).translate(0, r * 0.93, 0), INK)]; // lamp
+    default: return [paint(new THREE.CylinderGeometry(0.008, 0.013, 0.34, 6).translate(r * 0.8, r * 0.95, 0.05), INK), ball(0.022, 0.022, 0.022, r * 0.8, r * 1.8, 0.05, BONE)]; // antenna
+  }
 }
 function leg(): THREE.BufferGeometry {
   return mergeGeometries([limb([0, 0, 0], [0, -0.36, -0.03], 0.075, INK), limb([0, -0.36, -0.03], [0, -0.64, 0.01], 0.058, INK), box(0.11, 0.09, 0.23, 0, -HIP + 0.045, -0.035, BONE)])!;
@@ -68,7 +79,7 @@ export class Fighters {
 
   constructor(world: World, myTeam: number) {
     // Colour means friend or foe to whoever is looking: teal is yours, orange is theirs.
-    const teams = ['#1f9195', '#ea5530'].map((c) => ({ torso: torso(c), head: head(c) }));
+    const teams = ['#1f9195', '#ea5530'].map((c) => ({ torso: torso(c), heads: AGENTS.map((_, i) => head(c, i)) }));
     const legs = leg(), disc = new THREE.CircleGeometry(0.42, 20).rotateX(-Math.PI / 2);
     const shade = new THREE.MeshBasicMaterial({ map: blob(), transparent: true, depthWrite: false });
     const mark = new THREE.SpriteMaterial({ map: arrow(), depthTest: false, transparent: true, sizeAttenuation: false });
@@ -77,7 +88,7 @@ export class Fighters {
       const set = teams[p.team === myTeam ? 0 : 1];
       const mat = new THREE.MeshLambertMaterial({ vertexColors: true, emissive: '#ffffff', emissiveIntensity: 0 });
       const f: Fighter = {
-        root: new THREE.Group(), torso: new THREE.Mesh(set.torso, mat), head: new THREE.Mesh(set.head, mat), gun: new THREE.Mesh(gunShapes[1], mat),
+        root: new THREE.Group(), torso: new THREE.Mesh(set.torso, mat), head: new THREE.Mesh(set.heads[p.agent], mat), gun: new THREE.Mesh(gunShapes[1], mat),
         legs: [new THREE.Mesh(legs, mat), new THREE.Mesh(legs, mat)], shadow: new THREE.Mesh(disc, shade), mark: new THREE.Sprite(mark),
         flash: 0, dead: 0, axis: new THREE.Vector3(1, 0, 0), stride: 0, alive: true,
       };

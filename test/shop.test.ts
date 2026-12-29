@@ -49,7 +49,7 @@ test('no order of buying, selling and dropping creates credits', () => {
     act(w, drop ? { drop: true } : { buy: rnd(SHOP.length) });
     if (drop && had >= 0) dropped += WEAPONS[had].price;
     w.match!.drops.length = 0;
-    const worth = p.credits + (p.guns[0] >= 0 ? WEAPONS[p.guns[0]].price : 0) + (p.shield === 50 ? 1000 : p.shield === 25 ? 400 : 0);
+    const worth = p.credits + (p.guns[0] >= 0 ? WEAPONS[p.guns[0]].price : 0) + (p.shield === 50 ? 1000 : p.shield === 25 ? 400 : 0) + p.charges[1] * 250;
     assert.ok(p.credits >= 0 && worth + dropped <= 9000, `worth ${worth} after dropping ${dropped}`);
   }
 });

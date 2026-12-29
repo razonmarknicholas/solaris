@@ -3,6 +3,8 @@
 import { BODY, MOVE, PISTOL, PLAYER_HP, TARGET_HP, WEAPONS } from './rules.ts';
 import type { WeaponDef } from './rules.ts';
 import type { GameMap } from './map.ts';
+import type { SkillKind } from './agents.ts';
+import { SKILL, ULT_COST } from './agents.ts';
 
 /** One tick of player intent. This is all a client may ever send to a server. */
 export interface Command {
@@ -27,10 +29,12 @@ export interface Command {
   slot: number;
   /** Index into SHOP to buy, or to sell back if bought this round. -1 for nothing. */
   buy: number;
+  /** Skill to use this tick: 1 Q, 2 E, 3 X, or 0. */
+  cast: number;
 }
 
 export const IDLE: Command = {
-  moveX: 0, moveY: 0, yaw: 0, pitch: 0, jump: false, crouch: false, walk: false, fire: false, reload: false, use: false, aim: false, drop: false, slot: -1, buy: -1,
+  moveX: 0, moveY: 0, yaw: 0, pitch: 0, jump: false, crouch: false, walk: false, fire: false, reload: false, use: false, aim: false, drop: false, slot: -1, buy: -1, cast: 0,
 };
 
 /** Plain data only, so state can be copied, sent and replayed. */
@@ -58,7 +62,17 @@ export interface Player {
   shield: number;
   credits: number;
   /** What this round's purchases replaced, so they can be undone. Null means nothing to undo. */
-  receipt: { gun: { had: number; ammo: number; paid: number } | null; shield: { had: number; paid: number } | null };
+  receipt: { gun: { had: number; ammo: number; paid: number } | null; shield: { had: number; paid: number } | null; skill: { paid: number } | null };
+  /** Index into AGENTS. */
+  agent: number;
+  /** Q and E uses left. */
+  charges: [number, number];
+  ult: number;
+  /** Seconds left of each effect. `revealed` is seen by the other team through walls. */
+  blind: number; stun: number; dark: number; revealed: number; rush: number;
+  /** Health still to be restored by Mend. */
+  regen: number;
+  dash: number; dashX: number; dashZ: number;
   /** 0 from the hip, 1 fully scoped. */
   scope: number;
   cooldown: number;
@@ -86,6 +100,10 @@ export interface Mind {
   heardYaw: number; heardFor: number;
   /** Seconds spent holding the current spot. */
   settled: number;
+  /** A skill about to be used, and where to look first. */
+  casting: { slot: number; yaw: number; pitch: number; left: number } | null;
+  /** Seconds until the bot considers skills again. */
+  think: number;
 }
 
 export type Phase = 'prep' | 'live' | 'planted' | 'ended' | 'over';
@@ -115,17 +133,30 @@ export interface Match {
   rng: number;
 }
 
-export interface World { tick: number; map: GameMap; players: Player[]; match: Match | null }
+/** Something a skill put in the world. Before it is `live` it is in flight or arming. */
+export interface Field {
+  id: number; kind: SkillKind; by: number; team: number;
+  x: number; y: number; z: number; vx: number; vy: number; vz: number;
+  live: boolean; left: number;
+  /** Barriers only: remaining strength and the two ends. */
+  hp: number; ax: number; az: number; bx: number; bz: number;
+}
+
+export interface World { tick: number; map: GameMap; players: Player[]; fields: Field[]; nextField: number; match: Match | null }
 
 export type Zone = 'head' | 'body';
 export type GameEvent =
   | { type: 'shot'; by: number; weapon: number; pellet: number; dx: number; dy: number; dz: number; x: number; y: number; z: number;
       surface: { nx: number; ny: number; nz: number } | null }
-  | { type: 'hit'; by: number; target: number; weapon: number; zone: Zone; damage: number; killed: boolean; x: number; y: number; z: number }
+  | { type: 'hit'; by: number; target: number; cause: string; zone: Zone; damage: number; killed: boolean; x: number; y: number; z: number }
   | { type: 'reload' | 'reloaded' | 'dry' | 'jump' | 'step' | 'respawn'; by: number }
+  | { type: 'cast'; by: number; kind: SkillKind; slot: number }
+  | { type: 'burst'; by: number; kind: SkillKind; x: number; y: number; z: number }
+  | { type: 'broken'; by: number; x: number; z: number }
+  | { type: 'revived'; by: number }
   | { type: 'land'; by: number; speed: number }
   | { type: 'equip'; by: number; weapon: number }
-  | { type: 'bought' | 'sold' | 'refused' | 'gun-taken'; by: number }
+  | { type: 'bought' | 'sold' | 'refused' | 'gun-taken'; by: number; skill?: SkillKind }
   | { type: 'pickup' | 'drop' | 'planting' | 'defusing' | 'planted' | 'defused'; by: number }
   | { type: 'exploded'; by: number; x: number; z: number }
   | { type: 'round'; by: number }
@@ -139,7 +170,8 @@ export function makePlayer(id: number, kind: Player['kind'], x: number, z: numbe
   return {
     id, kind, name: '', team: -1, kills: 0, deaths: 0, using: 0, mind: null, x, y: 0, z, vx: 0, vy: 0, vz: 0, yaw: 0, pitch: 0, grounded: true, crouch: 0,
     hp: kind === 'target' ? TARGET_HP : PLAYER_HP, maxHp: kind === 'target' ? TARGET_HP : PLAYER_HP, alive: true, respawnIn: 0,
-    slot: 0, guns: [0, PISTOL], ammo: [WEAPONS[0].mag, WEAPONS[PISTOL].mag], shield: 0, credits: 0, receipt: { gun: null, shield: null }, scope: 0,
+    slot: 0, guns: [0, PISTOL], ammo: [WEAPONS[0].mag, WEAPONS[PISTOL].mag], shield: 0, credits: 0, receipt: { gun: null, shield: null, skill: null }, scope: 0,
+    agent: 0, charges: [1, 1], ult: ULT_COST, blind: 0, stun: 0, dark: 0, revealed: 0, rush: 0, regen: 0, dash: 0, dashX: 0, dashZ: 0,
     cooldown: 0, reloading: 0, equipping: 0, heat: 0, sinceShot: 9, jumpBuffer: 0, jumpHeld: false, fireHeld: false, useHeld: false,
     stride: 0, rng: (0x9e3779b9 * (id + 1)) >>> 0,
   };
@@ -148,7 +180,7 @@ export function makePlayer(id: number, kind: Player['kind'], x: number, z: numbe
 export function createWorld(map: GameMap): World {
   const players = [makePlayer(0, 'human', map.spawn.x, map.spawn.z)];
   map.targets.forEach((s, i) => players.push(makePlayer(i + 1, 'target', s.x, s.z)));
-  return { tick: 0, map, players, match: null };
+  return { tick: 0, map, players, fields: [], nextField: 1, match: null };
 }
 
 export const eyeHeight = (p: Player): number => BODY.eyeStand + (BODY.eyeCrouch - BODY.eyeStand) * p.crouch;
@@ -167,6 +199,7 @@ export function spreadOf(p: Player): number {
   deg += s.move * Math.min(1, Math.max(0, (pace - 0.25) / 0.75));
   if (!p.grounded) deg += s.air;
   else deg *= 1 + (s.crouchScale - 1) * p.crouch;
+  if (p.stun > 0) deg += SKILL.shock.spread;
   return deg;
 }
 

@@ -85,6 +85,32 @@ export class Sound {
   sell(): void { this.click(0, 0.4); this.tone('triangle', 520, 440, 0.14, 0.18, 0.03); }
   refuse(): void { this.tone('square', 170, 150, 0.12, 0.12); }
 
+  /** A skill leaving the hand. */
+  skill(kind: string): void {
+    switch (kind) {
+      case 'dash': this.hiss('bandpass', 700, 3600, 0.22, 0.9); this.tone('sine', 220, 90, 0.18, 0.4); break;
+      case 'overdrive': this.tone('sawtooth', 110, 440, 0.5, 0.16); this.hiss('bandpass', 500, 4000, 0.5, 0.4); break;
+      case 'eclipse': this.tone('sine', 160, 42, 1.4, 0.8); this.tone('triangle', 233, 110, 1.2, 0.22); this.hiss('lowpass', 900, 90, 1.4, 0.5); break;
+      case 'mend': [523, 659, 880].forEach((f, i) => this.tone('sine', f, f, 0.5, 0.2, i * 0.09)); break;
+      case 'revive': [330, 440, 554, 659, 880].forEach((f, i) => this.tone('triangle', f, f, 0.8, 0.22, i * 0.12)); break;
+      case 'barrier': this.tone('sine', 90, 60, 0.4, 0.9); this.hiss('bandpass', 380, 1500, 0.3, 0.7, 0, 2); break;
+      case 'sunfall': this.tone('sine', 1200, 300, 1.4, 0.2); break;
+      default: this.hiss('bandpass', 900, 2200, 0.12, 0.5); this.click(0.02, 0.3);
+    }
+  }
+  /** A thrown or placed skill going off. */
+  burst(kind: string): void {
+    switch (kind) {
+      case 'flash': this.hiss('highpass', 5000, 1800, 0.16, 1.3); this.tone('sine', 3100, 2900, 0.5, 0.22); break;
+      case 'smoke': this.hiss('lowpass', 1700, 200, 0.9, 0.8); break;
+      case 'fire': this.hiss('lowpass', 2600, 300, 1.6, 0.9); this.tone('sine', 110, 50, 0.3, 0.7); break;
+      case 'radar': for (let i = 0; i < 3; i++) this.tone('sine', 1480, 1470, 0.35, 0.3, i * 0.8); break;
+      case 'shock': this.tone('square', 95, 38, 0.6, 0.5); this.hiss('bandpass', 2200, 300, 0.5, 0.9, 0, 3); break;
+      case 'sunfall': this.hiss('lowpass', 3200, 160, 2.4, 1.3); this.tone('sawtooth', 70, 48, 2.2, 0.5); break;
+    }
+  }
+  shatter(): void { this.hiss('highpass', 4200, 1500, 0.4, 0.8); this.tone('triangle', 900, 200, 0.3, 0.3); }
+
   hit(head: boolean): void {
     if (head) { this.tone('sine', 1900, 1750, 0.16, 0.4); this.tone('sine', 2850, 2700, 0.1, 0.2); } else this.tone('square', 520, 300, 0.05, 0.13);
   }

@@ -1,9 +1,12 @@
 // Computer players. A bot only ever produces a Command, so it obeys exactly the rules a person does.
-import { BODY, MATCH, MOVE, SKILLS, TICK, recoil } from './rules.ts';
-import { CELL, cellAt, raycastMap } from './map.ts';
+import { MATCH, MOVE, SKILLS, TICK, recoil } from './rules.ts';
+import { CELL, cellAt } from './map.ts';
 import type { GameMap } from './map.ts';
 import { DEG, IDLE, eyeHeight, random, weaponOf } from './state.ts';
 import type { Command, GameEvent, Mind, Player, Site, World } from './state.ts';
+import { AGENTS, SKILL } from './agents.ts';
+import { fallenNear, ready, skillOf } from './skills.ts';
+import { canSee, chestY, clear, headY } from './sight.ts';
 import { isAttacker, useAction } from './match.ts';
 
 // --- finding the way ----------------------------------------------------------------------------
@@ -51,7 +54,7 @@ const wrap = (a: number): number => a - Math.PI * 2 * Math.round(a / (Math.PI * 
 
 export const newMind = (yaw: number): Mind => ({
   goal: -1, via: -1, yaw, pitch: 0, foe: -1, visible: false, seenFor: 0, lostFor: 9, errX: 0, errY: 0, errLeft: 0,
-  burst: 0, pause: 0, strafe: 1, heardYaw: 0, heardFor: 0, settled: 0,
+  burst: 0, pause: 0, strafe: 1, heardYaw: 0, heardFor: 0, settled: 0, casting: null, think: 1,
 });
 
 /** Good spots for holding a site: close to it, and beside something solid. */
@@ -85,15 +88,6 @@ export function planRound(world: World): void {
 }
 
 // --- senses -------------------------------------------------------------------------------------
-
-function clear(world: World, a: Player, x: number, y: number, z: number): boolean {
-  const oy = a.y + eyeHeight(a), dx = x - a.x, dy = y - oy, dz = z - a.z, d = Math.hypot(dx, dy, dz);
-  return d < 1e-6 || !raycastMap(world.map, a.x, oy, a.z, dx / d, dy / d, dz / d, d);
-}
-const headY = (p: Player): number => p.y + eyeHeight(p) + BODY.headAboveEye;
-const chestY = (p: Player): number => p.y + eyeHeight(p) * 0.68;
-export const canSee = (world: World, a: Player, b: Player): boolean =>
-  clear(world, a, b.x, headY(b), b.z) || clear(world, a, b.x, chestY(b), b.z);
 
 function look(world: World, p: Player, mind: Mind): void {
   let best = Infinity, foe = -1;
@@ -183,12 +177,75 @@ function watchYaw(world: World, p: Player): number {
   return yawTo(t.x - p.x, t.z - p.z);
 }
 
+/** The furthest visible cell on the way the enemy would come from: a good place for almost any skill. */
+function approach(world: World, p: Player, min: number, max: number): { x: number; z: number } | null {
+  const spawns = isAttacker(world, p) ? world.map.defendSpawns : world.map.attackSpawns;
+  const goal = cellAt(world.map, spawns[0].x, spawns[0].z);
+  let c = cellAt(world.map, p.x, p.z), found: { x: number; z: number } | null = null;
+  for (let i = 0; i < max; i++) {
+    c = nextCell(world.map, c, goal);
+    const t = centre(world.map, c);
+    if (i >= min && clear(world, p, t.x, 0.4, t.z)) found = t;
+  }
+  return found;
+}
+
+/** Pitch that lands a throw `d` metres away on level ground. */
+function lob(p: Player, d: number): number {
+  let best = 0, miss = Infinity;
+  for (let a = -0.6; a <= 0.7; a += 0.05) {
+    const vy = Math.sin(a) * SKILL.throwSpeed + SKILL.throwLift, vx = Math.cos(a) * SKILL.throwSpeed, h = eyeHeight(p) - 0.1;
+    const t = (vy + Math.sqrt(vy * vy + 2 * SKILL.gravity * h)) / SKILL.gravity, off = Math.abs(vx * t - d);
+    if (off < miss) { miss = off; best = a; }
+  }
+  return best;
+}
+
+/** Decide whether now is a good moment for a skill. */
+function consider(world: World, p: Player, mind: Mind): void {
+  const m = world.match!, foe = mind.foe >= 0 && mind.visible ? world.players[mind.foe] : null;
+  const attack = isAttacker(world, p), near = distances(world.map, siteCells(world.map, attack ? m.plan.site : m.alert ?? 'A')[0])[cellAt(world.map, p.x, p.z)];
+  /** The team is about to enter a site, hold one it was seen at, or take one back. */
+  const push = m.phase === 'live' ? (attack ? mind.via < 0 && near < 14 : !!m.alert && near < 9) : m.phase === 'planted' && near < 12;
+  const at = (slot: number, x: number, y: number, z: number, pitch?: number) => {
+    const dx = x - p.x, dz = z - p.z, d = Math.hypot(dx, dz);
+    mind.casting = { slot, yaw: yawTo(dx, dz), pitch: pitch ?? Math.atan2(y - p.y - eyeHeight(p), d), left: 0.8 };
+  };
+  const now = (slot: number) => { mind.casting = { slot, yaw: mind.yaw, pitch: mind.pitch, left: 0.8 }; };
+  for (const slot of [3, 1, 2]) {
+    if (!ready(world, p, slot)) continue;
+    const kind = skillOf(p, slot).kind;
+    if (kind === 'overdrive' && (foe || push)) return now(slot);
+    if (kind === 'eclipse' && push) return now(slot);
+    if (kind === 'revive' && !foe && fallenNear(world, p)) return now(slot);
+    if (kind === 'sunfall' && foe && Math.hypot(foe.x - p.x, foe.z - p.z) > 7) return at(slot, foe.x, foe.y, foe.z);
+    if (kind === 'dash' && foe && p.hp < 55) { mind.strafe = random(p) < 0.5 ? -1 : 1; return now(slot); }
+    if (kind === 'mend' && !foe) {
+      const mate = world.players.find((o) => o !== p && o.alive && o.team === p.team && o.hp < 60 && Math.hypot(o.x - p.x, o.z - p.z) < SKILL.mend.reach && clear(world, p, o.x, o.y + 1, o.z));
+      if (mate) return at(slot, mate.x, mate.y + 1, mate.z);
+      if (p.hp < 60) return now(slot);
+    }
+    if (foe || !push) continue;
+    if (kind === 'smoke') {
+      const t = approach(world, p, 3, 14);
+      if (t) return at(slot, t.x, 0, t.z);
+    }
+    if (kind === 'fire' || kind === 'radar' || kind === 'shock' || kind === 'flash') {
+      const t = approach(world, p, 2, 8);
+      if (t) return at(slot, t.x, 0, t.z, lob(p, Math.hypot(t.x - p.x, t.z - p.z)));
+    }
+    if (kind === 'barrier' && mind.settled > 1) { mind.casting = { slot, yaw: watchYaw(world, p), pitch: 0, left: 0.8 }; return; }
+  }
+}
+
 export function think(world: World, p: Player): Command {
   const mind = p.mind!, m = world.match!, skill = SKILLS[m.skill], cmd: Command = { ...IDLE };
   if ((world.tick + p.id) % 4 === 0) look(world, p, mind);
   if (mind.foe >= 0 && !world.players[mind.foe].alive) { mind.foe = -1; mind.visible = false; }
   if (mind.visible) { mind.seenFor += TICK; mind.lostFor = 0; } else if ((mind.lostFor += TICK) > 0.7) { mind.foe = -1; mind.seenFor = 0; }
   mind.heardFor -= TICK;
+
+  if (m.phase !== 'prep' && (mind.think -= TICK) <= 0) { mind.think = 0.35 + random(p) * 0.6; if (!mind.casting && p.using === 0) consider(world, p, mind); }
 
   let wx = 0, wz = 0, wantYaw = mind.yaw, wantPitch = 0;
   const w = weaponOf(p);
@@ -237,6 +294,22 @@ export function think(world: World, p: Player): Command {
     if (action === 'plant') cmd.use = arrived || p.using > 0;
     if (action === 'defuse') cmd.use = p.using > 0 || nearestBot(world, p.team, m.flare.x, m.flare.z) === p.id;
     if (p.ammo[p.slot] < w.mag * 0.4) cmd.reload = true;
+  }
+
+  // Get out of anything that burns, and shoot down a barrier that is in the way.
+  const burning = world.fields.find((f) => (f.kind === 'fire' || f.kind === 'sunfall') && (f.team !== p.team || f.by === p.id) && Math.hypot(f.x - p.x, f.z - p.z) < SKILL[f.kind as 'fire' | 'sunfall'].radius + 0.4);
+  if (burning && p.using === 0) { wx = p.x - burning.x + 0.01; wz = p.z - burning.z; cmd.fire = false; }
+  const fence = mind.foe < 0 ? world.fields.find((f) => f.kind === 'barrier' && Math.hypot(f.x - p.x, f.z - p.z) < SKILL.barrier.half) : undefined;
+  if (fence && (wx || wz) && Math.hypot(p.vx, p.vz) < 1.2) { wantYaw = yawTo(fence.x - p.x, fence.z - p.z); cmd.fire = w.auto || !p.fireHeld; }
+
+  const act = mind.casting;
+  if (act) {
+    wantYaw = act.yaw; wantPitch = act.pitch; cmd.fire = cmd.use = false; wx = wz = 0;
+    if ((act.left -= TICK) <= 0) mind.casting = null;
+    else if (Math.abs(wrap(act.yaw - mind.yaw)) < 0.05 && Math.abs(act.pitch - mind.pitch) < 0.05) {
+      cmd.cast = act.slot; mind.casting = null;
+      if (AGENTS[p.agent].skills[act.slot - 1].kind === 'dash') { cmd.moveX = mind.strafe; cmd.yaw = mind.yaw; cmd.pitch = mind.pitch; return cmd; }
+    }
   }
 
   const ease = Math.min(1, skill.turn * TICK);
