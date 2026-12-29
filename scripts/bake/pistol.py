@@ -47,8 +47,8 @@ def cylinder(name, r, length, at, axis='X', verts=32):
     return ob
 
 
-def cut(target, tool, union=False):
-    m = target.modifiers.new('cut', 'BOOLEAN'); m.object = tool; m.operation = 'UNION' if union else 'DIFFERENCE'; m.solver = 'EXACT'
+def cut(target, tool, union=False, keep=False):
+    m = target.modifiers.new('cut', 'BOOLEAN'); m.object = tool; m.operation = 'INTERSECT' if keep else 'UNION' if union else 'DIFFERENCE'; m.solver = 'EXACT'
     bpy.context.view_layer.objects.active = target; bpy.ops.object.modifier_apply(modifier=m.name)
     bpy.data.objects.remove(tool)
 
@@ -62,13 +62,48 @@ def finish(ob, bevel=0.0007, segments=3, smooth=True):
     return ob
 
 
+def rounded(points, sharp=(), passes=3):
+    """Cut corners off an outline (Chaikin), keeping the corners listed in sharp."""
+    pts = [(p, i in sharp) for i, p in enumerate(points)]
+    for _ in range(passes):
+        out = []
+        for i, (p, k) in enumerate(pts):
+            q, kq = pts[(i + 1) % len(pts)]
+            if k: out.append((p, True))
+            out.append(((0.75 * p[0] + 0.25 * q[0], 0.75 * p[1] + 0.25 * q[1]), False))
+            out.append(((0.25 * p[0] + 0.75 * q[0], 0.25 * p[1] + 0.75 * q[1]), False))
+        pts = out
+    return [p for p, _ in pts]
+
+
 # --- slide -------------------------------------------------------------------------------------------
 # A long, squared slide: the front third steps up a little and is cut by forward-raked grooves, the back by deep upright ones.
 L, W, H = 0.19, 0.026, 0.03
-slide = prism('slide', [(-L / 2, 0), (L / 2 - 0.004, 0), (L / 2, 0.004), (L / 2, H - 0.008), (L / 2 - 0.01, H), (-L / 2 + 0.004, H), (-L / 2, H - 0.004)], W)
+
+
+def section(w, h, top, bottom, n=10):
+    """Rounded-rectangle cross-section in (y, z): big radius on the top corners, small on the bottom."""
+    pts = []
+    for cy, cz, r, a0 in ((w / 2 - top, h - top, top, 0), (-w / 2 + top, h - top, top, 90), (-w / 2 + bottom, bottom, bottom, 180), (w / 2 - bottom, bottom, bottom, 270)):
+        for i in range(n + 1):
+            a = math.radians(a0 + 90 * i / n); pts.append((cy + r * math.cos(a), cz + r * math.sin(a)))
+    return pts
+
+
+def xprism(name, outline_yz, x0, x1):
+    """A cross-section in (y, z) pushed along x from x0 to x1."""
+    ob = prism(name, outline_yz, x1 - x0)  # built with the section in (x, z), then turned so its length runs along x
+    ob.rotation_euler = (0, 0, math.pi / 2); ob.location = ((x0 + x1) / 2, 0, 0)
+    bpy.context.view_layer.objects.active = ob; bpy.ops.object.transform_apply(location=True, rotation=True)
+    return ob
+
+
+# The slide's body has well-rounded top edges; its side view then trims the nose into a curve that rolls down to the muzzle.
+slide = xprism('slide', section(W, H, 0.0075, 0.0015), -L / 2, L / 2)
+cut(slide, prism('nose', rounded([(-L / 2 - 0.01, -0.01), (L / 2 - 0.014, -0.01), (L / 2 - 0.003, 0.002), (L / 2 + 0.0005, 0.012), (L / 2 - 0.002, 0.021),
+                                  (L / 2 - 0.016, H + 0.0005), (-L / 2 + 0.006, H + 0.0005), (-L / 2 - 0.0005, H - 0.006), (-L / 2 - 0.01, H + 0.02)],
+                                 sharp={0, 8}, passes=3), 0.05), keep=True)
 for sgn in (1, -1):
-    t = box('chamfer', (-0.2, -0.005, -0.005), (0.2, 0.005, 0.005)); t.rotation_euler = (math.radians(45), 0, 0); t.location = (0, sgn * (W / 2 + 0.0017), H + 0.0017)
-    bpy.context.view_layer.objects.active = t; bpy.ops.object.transform_apply(rotation=True, location=False); cut(slide, t)
     # A long recessed flat along each side, which makes the slide read as two layers.
     y0, y1 = sorted((sgn * (W / 2 - 0.0007), sgn * (W / 2 + 0.002)))
     cut(slide, box('flat', (-L / 2 + 0.03, y0, 0.0015), (L / 2 - 0.012, y1, 0.0115)))
@@ -93,20 +128,6 @@ front = box('front_sight', (L / 2 - 0.017, -0.0017, H - 0.001), (L / 2 - 0.01, 0
 rear = box('rear_sight', (-L / 2 + 0.005, -0.006, H - 0.001), (-L / 2 + 0.013, 0.006, H + 0.005)); cut(rear, box('notch', (-0.1, -0.0018, H + 0.002), (0.0, 0.0018, H + 0.01))); finish(rear, 0.0004)
 
 # --- frame -------------------------------------------------------------------------------------------
-def rounded(points, sharp=(), passes=3):
-    """Cut corners off an outline (Chaikin), keeping the corners listed in sharp."""
-    pts = [(p, i in sharp) for i, p in enumerate(points)]
-    for _ in range(passes):
-        out = []
-        for i, (p, k) in enumerate(pts):
-            q, kq = pts[(i + 1) % len(pts)]
-            if k: out.append((p, True))
-            out.append(((0.75 * p[0] + 0.25 * q[0], 0.75 * p[1] + 0.25 * q[1]), False))
-            out.append(((0.25 * p[0] + 0.75 * q[0], 0.25 * p[1] + 0.75 * q[1]), False))
-        pts = out
-    return [p for p, _ in pts]
-
-
 def soft(ob, support=0.0022, levels=2):
     """Moulded plastic: rebuilt as an even skin of small cells, then relaxed so every edge rounds by about `support`.
     Robust after any number of cuts. Fewer triangles afterwards, keeping the shape."""
@@ -127,7 +148,7 @@ frame = prism('frame', rounded([(0.088, 0.0), (0.0905, -0.008), (0.085, -0.0175)
 cut(frame, prism('guard_hole', rounded([(0.0135, -0.0195), (0.0125, -0.033), (0.0075, -0.0395), (-0.002, -0.042), (-0.029, -0.042), (-0.0335, -0.038), (-0.0335, -0.0195)], passes=2), 0.05))
 for i in range(3):  # accessory rail slots
     x = 0.05 + i * 0.0085; cut(frame, box('slot', (x, -0.02, -0.0185), (x + 0.0035, 0.02, -0.0145)))
-finish(frame, 0.0022, 5)
+finish(frame, 0.0034, 6)
 
 # The grip is lofted: a stack of rounded-rectangle slices, each spanning the front strap to the back strap at its height,
 # thickest at the palm. That gives the convex sides and fully rounded straps of a moulded grip.
