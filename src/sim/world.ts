@@ -1,5 +1,5 @@
 // The one function that advances the game. No DOM, no Three.js, no clock:
-// the same code runs in the browser today and on a dedicated server later.
+// the same code runs in the browser and on the dedicated server.
 import { BODY, MOVE, SCOPE_TIME, TICK, damageAt, recoil } from './rules.ts';
 import type { WeaponDef } from './rules.ts';
 import type { GameMap } from './map.ts';
@@ -9,15 +9,27 @@ import { inOwnZone, runMatch, runUse } from './match.ts';
 import { SKILL } from './agents.ts';
 import { enemies, hurt } from './combat.ts';
 import { rayBarrier } from './sight.ts';
-import { cast, pushOffBarriers, runFields, runStatus } from './skills.ts';
+import { cast, predictable, pushOffBarriers, runFields, runStatus } from './skills.ts';
 import { buy, dropGun, hold, runDrops } from './shop.ts';
 import { DEG, IDLE, eyeHeight, random, spreadOf, weaponOf } from './state.ts';
 import type { Command, GameEvent, Player, World, Zone } from './state.ts';
 
 export * from './state.ts';
 
-/** Advance the world by one tick. Humans without a command stand still. */
-export function step(world: World, commands: ReadonlyMap<number, Command>): GameEvent[] {
+/** Where a target stands for the purpose of being shot. */
+export type Ghost = Pick<Player, 'x' | 'y' | 'z' | 'crouch'>;
+export interface Context {
+  /** Running ahead of the server on a client: only this player's own body changes, nobody gets hurt. */
+  predict?: boolean;
+  /** Lag compensation: where `target` was at server tick `at`. */
+  ghost?: (target: Player, at: number) => Ghost;
+}
+
+/**
+ * Advance the world by one tick. Humans without a command stand still. The server may pass a list instead:
+ * empty when a player's commands are late, several when they catch up.
+ */
+export function step(world: World, commands: ReadonlyMap<number, Command | readonly Command[]>, ctx: Context = {}): GameEvent[] {
   const events: GameEvent[] = [];
   for (const p of world.players) {
     if (!p.alive) {
@@ -26,22 +38,11 @@ export function step(world: World, commands: ReadonlyMap<number, Command>): Game
       if (p.respawnIn <= 0) { p.alive = true; p.hp = p.maxHp; events.push({ type: 'respawn', by: p.id }); }
       continue;
     }
-    const cmd = p.kind === 'target' ? targetCommand(world, p) : p.kind === 'bot' ? think(world, p)
-      : sanitize(commands.get(p.id) ?? { ...IDLE, yaw: p.yaw, pitch: p.pitch });
-    if (world.match?.phase === 'prep') cmd.fire = false;
-    if (p.using > 0) { cmd.moveX = cmd.moveY = 0; cmd.jump = cmd.fire = cmd.reload = cmd.drop = false; cmd.slot = -1; }
-    if (cmd.buy >= 0) buy(world, p, cmd.buy, events);
-    p.yaw = cmd.yaw;
-    p.pitch = cmd.pitch;
-    runStatus(p);
-    if (cmd.cast) cast(world, p, cmd.cast, cmd.moveX, cmd.moveY, events);
-    move(world, p, cmd, events);
-    if (p.kind !== 'target') useWeapon(world, p, cmd, events);
-    if (world.match) {
-      if (cmd.drop) dropGun(world, p, 1.8, events);
-      runUse(world, p, cmd.use, events);
-      runDrops(world, p, cmd.use && !p.useHeld && p.using === 0, events);
-      p.useHeld = cmd.use;
+    if (p.kind === 'target') act(world, p, targetCommand(world, p), events, ctx);
+    else if (p.kind === 'bot') act(world, p, think(world, p), events, ctx);
+    else {
+      const given = commands.get(p.id) ?? { ...IDLE, yaw: p.yaw, pitch: p.pitch };
+      for (const c of Array.isArray(given) ? given as readonly Command[] : [given as Command]) if (p.alive) act(world, p, sanitize(c), events, ctx);
     }
   }
   runFields(world, events);
@@ -50,7 +51,26 @@ export function step(world: World, commands: ReadonlyMap<number, Command>): Game
   return events;
 }
 
-/** Commands will come from other people's machines one day, so never trust the numbers. */
+/** One tick of one player. A client runs exactly this for its own player while it waits for the server. */
+export function act(world: World, p: Player, cmd: Command, events: GameEvent[], ctx: Context = {}): void {
+  if (world.match?.phase === 'prep') cmd.fire = false;
+  if (p.using > 0) { cmd.moveX = cmd.moveY = 0; cmd.jump = cmd.fire = cmd.reload = cmd.drop = false; cmd.slot = -1; }
+  if (cmd.buy >= 0) buy(world, p, cmd.buy, events);
+  p.yaw = cmd.yaw;
+  p.pitch = cmd.pitch;
+  runStatus(p);
+  if (cmd.cast && !(ctx.predict && !predictable(p, cmd.cast))) cast(world, p, cmd.cast, cmd.moveX, cmd.moveY, events);
+  move(world, p, cmd, events);
+  if (p.kind !== 'target') useWeapon(world, p, cmd, events, ctx);
+  if (world.match) {
+    if (cmd.drop && !ctx.predict) dropGun(world, p, 1.8, events);
+    runUse(world, p, cmd.use, events, ctx.predict);
+    if (!ctx.predict) runDrops(world, p, cmd.use && !p.useHeld && p.using === 0, events);
+    p.useHeld = cmd.use;
+  }
+}
+
+/** Commands come from other people's machines, so never trust the numbers. */
 function sanitize(c: Command): Command {
   const num = (v: number, lo: number, hi: number) => (Number.isFinite(v) ? Math.min(hi, Math.max(lo, v)) : 0);
   return {
@@ -197,7 +217,7 @@ function groundUnder(map: GameMap, p: Player): number {
   return ground;
 }
 
-function useWeapon(world: World, p: Player, cmd: Command, events: GameEvent[]): void {
+function useWeapon(world: World, p: Player, cmd: Command, events: GameEvent[], ctx: Context): void {
   const pressed = cmd.fire && !p.fireHeld;
   p.fireHeld = cmd.fire;
   p.equipping = Math.max(0, p.equipping - TICK);
@@ -226,14 +246,16 @@ function useWeapon(world: World, p: Player, cmd: Command, events: GameEvent[]): 
   }
   if (empty || p.cooldown > 0 || !(w.auto ? cmd.fire : pressed)) return;
 
-  shoot(world, p, w, events);
+  // The server alone knows where bullets land; sharing its dice would let a cheat remove the spread.
+  if (ctx.predict) events.push({ type: 'shot', by: p.id, weapon: p.guns[p.slot], pellet: 0, dx: 0, dy: 0, dz: 0, x: 0, y: 0, z: 0, surface: null });
+  else shoot(world, p, w, events, ctx.ghost && cmd.at !== undefined ? (o) => ctx.ghost!(o, cmd.at!) : (o) => o);
   p.cooldown += w.interval;
   p.ammo[p.slot]--;
   p.heat++;
   p.sinceShot = 0;
 }
 
-function shoot(world: World, p: Player, w: WeaponDef, events: GameEvent[]): void {
+function shoot(world: World, p: Player, w: WeaponDef, events: GameEvent[], ghost: (o: Player) => Ghost): void {
   const kick = recoil(w, p.heat), weapon = p.guns[p.slot];
   const ox = p.x, oy = p.y + eyeHeight(p), oz = p.z;
   /** Pellets that land on the same player count as one hit. */
@@ -251,9 +273,9 @@ function shoot(world: World, p: Player, w: WeaponDef, events: GameEvent[]): void
     for (const o of world.players) {
       // Bullets pass through teammates, so there is no friendly fire and no blocking.
       if (!o.alive || !enemies(p, o)) continue;
-      const head = o.y + eyeHeight(o) + BODY.headAboveEye;
-      const th = raySphere(ox - o.x, oy - head, oz - o.z, dx, dy, dz, BODY.headRadius);
-      const tb = rayCapsule(ox - o.x, oy, oz - o.z, dx, dy, dz, BODY.bodyRadius, o.y, head - BODY.headRadius);
+      const g = ghost(o), head = g.y + eyeHeight(g) + BODY.headAboveEye;
+      const th = raySphere(ox - g.x, oy - head, oz - g.z, dx, dy, dz, BODY.headRadius);
+      const tb = rayCapsule(ox - g.x, oy, oz - g.z, dx, dy, dz, BODY.bodyRadius, g.y, head - BODY.headRadius);
       if (th < best) { best = th; victim = o; zone = 'head'; }
       if (tb < best) { best = tb; victim = o; zone = 'body'; }
     }

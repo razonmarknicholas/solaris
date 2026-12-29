@@ -75,6 +75,9 @@ function mendTarget(world: World, p: Player): Player | null {
 export const fallenNear = (world: World, p: Player): Player | null =>
   world.players.find((o) => !o.alive && world.match && o.team === p.team && Math.hypot(o.x - p.x, o.z - p.z) < SKILL.revive.reach) ?? null;
 
+/** Skills that only touch the caster's own body, so a client can show them without waiting. */
+export const predictable = (p: Player, slot: number): boolean => ['dash', 'overdrive'].includes(AGENTS[p.agent].skills[slot - 1]?.kind);
+
 export function cast(world: World, p: Player, slot: number, moveX: number, moveY: number, events: GameEvent[]): void {
   if ((slot !== 1 && slot !== 2 && slot !== 3) || !ready(world, p, slot)) return;
   const kind = skillOf(p, slot).kind;

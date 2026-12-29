@@ -31,6 +31,8 @@ export interface Command {
   buy: number;
   /** Skill to use this tick: 1 Q, 2 E, 3 X, or 0. */
   cast: number;
+  /** Online only: the server tick this player was seeing other people at, for lag compensation. */
+  at?: number;
 }
 
 export const IDLE: Command = {
@@ -183,7 +185,7 @@ export function createWorld(map: GameMap): World {
   return { tick: 0, map, players, fields: [], nextField: 1, match: null };
 }
 
-export const eyeHeight = (p: Player): number => BODY.eyeStand + (BODY.eyeCrouch - BODY.eyeStand) * p.crouch;
+export const eyeHeight = (p: { crouch: number }): number => BODY.eyeStand + (BODY.eyeCrouch - BODY.eyeStand) * p.crouch;
 export const weaponOf = (p: Player): WeaponDef => WEAPONS[p.guns[p.slot]];
 
 export function refill(p: Player): void {

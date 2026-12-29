@@ -3,7 +3,7 @@ import { APHELION, RANGE, cellAt, raycastMap } from '../sim/map.ts';
 import type { GameMap } from '../sim/map.ts';
 import { MATCH, MOVE, SHOP, TICK, WEAPONS } from '../sim/rules.ts';
 import { createWorld, eyeHeight, spreadOf, step, weaponOf } from '../sim/world.ts';
-import type { GameEvent, Player, World } from '../sim/world.ts';
+import type { Player, World } from '../sim/world.ts';
 import { createMatch, isAttacker, useAction } from '../sim/match.ts';
 import { canSee } from '../sim/sight.ts';
 import { AGENTS, ULT_COST } from '../sim/agents.ts';
@@ -16,6 +16,9 @@ import type { Pose } from './fighters.ts';
 import { Input } from './input.ts';
 import { buildMapMesh, buildMarkings, buildSky, SUN } from './mapmesh.ts';
 import { Minimap } from './minimap.ts';
+import { NetGame } from '../net/client.ts';
+import type { Heard } from '../net/protocol.ts';
+import { Online, serverHere } from './online.ts';
 import { SkillFx } from './skillfx.ts';
 import { Targets } from './targets.ts';
 import { ViewModel } from './viewmodel.ts';
@@ -25,7 +28,7 @@ const FOV = 70, ME = 0;
 const QUALITY = { low: { ratio: 1, density: 0.45 }, medium: { ratio: 1.5, density: 0.7 }, high: { ratio: 2, density: 1 } };
 type Quality = keyof typeof QUALITY;
 
-const settings = { sensitivity: 1, volume: 0.7, quality: 'medium' as Quality, skill: 0, agent: 0 };
+const settings = { sensitivity: 1, volume: 0.7, quality: 'medium' as Quality, skill: 0, agent: 0, name: '' };
 try {
   const saved = JSON.parse(localStorage.getItem('solaris.settings') ?? '{}');
   if (saved.sensitivity >= 0.1 && saved.sensitivity <= 5) settings.sensitivity = saved.sensitivity;
@@ -33,6 +36,7 @@ try {
   if (Object.hasOwn(QUALITY, saved.quality)) settings.quality = saved.quality;
   if ([0, 1, 2].includes(saved.skill)) settings.skill = saved.skill;
   if ([0, 1, 2, 3].includes(saved.agent)) settings.agent = saved.agent;
+  if (typeof saved.name === 'string') settings.name = saved.name.slice(0, 14);
 } catch { /* storage can be blocked; defaults are fine */ }
 
 const stage = $('stage');
@@ -64,6 +68,8 @@ function arenaOf(map: GameMap): Arena {
 }
 
 let world!: World, me!: Player, arena!: Arena;
+/** Set while playing online: the server's match as this client knows it, and the connection. */
+let net: NetGame | null = null, online: Online | null = null, roomCode = '';
 let targets: Targets | null = null, fighters: Fighters | null = null;
 let before: Pose[] = [], poses: Pose[] = [], eyes: number[] = [];
 const stats = { shots: 0, hits: 0, heads: 0, kills: 0 };
@@ -79,16 +85,17 @@ function dispose(o: THREE.Object3D): void {
   });
 }
 
-function startGame(mode: 'match' | 'range'): void {
+function startGame(mode: 'match' | 'range' | 'online'): void {
+  if (mode !== 'online') { online?.leave(); online = null; net = null; }
   for (const old of [targets, fighters]) if (old) { scene.remove(old.group); dispose(old.group); }
   if (arena) scene.remove(arena.group);
   targets = null; fighters = null;
-  world = mode === 'match' ? createMatch(APHELION, { seed: (Math.random() * 2 ** 32) >>> 0, skill: settings.skill, agent: settings.agent }) : createWorld(RANGE);
+  world = mode === 'online' ? (net = new NetGame()).world : mode === 'match' ? createMatch(APHELION, { seed: (Math.random() * 2 ** 32) >>> 0, skill: settings.skill, agent: settings.agent }) : createWorld(RANGE);
   me = world.players[ME];
-  me.agent = settings.agent;
+  if (!net) me.agent = settings.agent;
   arena = arenaOf(world.map);
   scene.add(arena.group);
-  if (mode === 'match') scene.add((fighters = new Fighters(world, me.team)).group);
+  if (mode !== 'range') scene.add((fighters = new Fighters(world, me.team)).group);
   else scene.add((targets = new Targets(world)).group);
   minimap.use(world.map);
   before = world.players.map(poseOf); poses = world.players.map(poseOf); eyes = world.players.map(eyeHeight);
@@ -96,7 +103,13 @@ function startGame(mode: 'match' | 'range'): void {
   watching = ME; owed = 0; seen.clear(); feed.textContent = ''; banner.className = '';
   effects.clearHoles(); fx.clear(); notice = '';
   input.face(me.yaw);
-  document.body.classList.toggle('match', mode === 'match');
+  document.body.classList.toggle('match', mode !== 'range');
+}
+
+/** Rebuild the models after someone joined with another agent. */
+function recast(): void {
+  if (fighters) { scene.remove(fighters.group); dispose(fighters.group); }
+  scene.add((fighters = new Fighters(world, me.team)).group);
 }
 const poseOf = (p: Player): Pose => ({ x: p.x, y: p.y, z: p.z, yaw: p.yaw, pitch: p.pitch });
 
@@ -140,13 +153,13 @@ AGENTS.forEach((a, i) => {
 });
 function drawKit(): void {
   const a = AGENTS[settings.agent];
-  $('kit').innerHTML = `<div><dt>Role</dt><dd>${a.role}${world?.match && document.body.classList.contains('paused') ? ', from your next match' : ''}</dd></div>` +
+  $('kit').innerHTML = `<div><dt>Role</dt><dd>${a.role}${world?.match && document.body.classList.contains('paused') ? ', from your next game' : ''}</dd></div>` +
     a.skills.map((s, i) => `<div><dt>${'QEX'[i]}  ${s.name}</dt><dd>${s.about}</dd></div>`).join('');
 }
 // Switching agents mid-match would be unfair, so it waits. The range is free to experiment.
 radios('agent', String(settings.agent), (v) => { settings.agent = Number(v); if (world && !world.match) me.agent = settings.agent; drawKit(); });
 // Takes effect in the match being played too.
-radios('skill', String(settings.skill), (v) => { settings.skill = Number(v); if (world.match) world.match.skill = settings.skill; });
+radios('skill', String(settings.skill), (v) => { settings.skill = Number(v); if (world.match && !net) world.match.skill = settings.skill; });
 
 // --- menu -------------------------------------------------------------------------------------
 
@@ -155,6 +168,8 @@ const DEFAULT_LINE = 'Two teams, one flare. Plant it at A or B, or stop them. Fi
 
 const shop = $('shop'), goods = $('goods');
 let shopOpen = false, shopDrawn = '';
+/** Other people choose their names, so never put one into HTML as it is. */
+const esc = (t: string) => t.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 const money = (n: number) => n.toLocaleString('en-US');
 SHOP.forEach((item, i) => {
   const b = document.createElement('button');
@@ -187,7 +202,7 @@ function drawShop(): void {
   });
   $('give').hidden = free || me.guns[0] < 0;
   $('mates').innerHTML = free ? '' : `<table>${mates.map((p) =>
-    `<tr><th scope="row">${p.name}</th><td>${p.guns[0] < 0 ? 'Ember' : WEAPONS[p.guns[0]].name}</td><td>${p.shield ? `+${p.shield}` : ''}</td><td>${money(p.credits)}</td></tr>`).join('')}</table>`;
+    `<tr><th scope="row">${esc(p.name)}</th><td>${p.guns[0] < 0 ? 'Ember' : WEAPONS[p.guns[0]].name}</td><td>${p.shield ? `+${p.shield}` : ''}</td><td>${money(p.credits)}</td></tr>`).join('')}</table>`;
 }
 
 function setPlaying(on: boolean): void {
@@ -207,6 +222,49 @@ function begin(mode: 'match' | 'range'): void {
 $('resume').onclick = () => setPlaying(true);
 $('play').onclick = () => begin('match');
 $('range').onclick = () => begin('range');
+
+// --- online ---------------------------------------------------------------------------------------
+
+const nameBox = $<HTMLInputElement>('name'), codeBox = $<HTMLInputElement>('code');
+nameBox.value = settings.name;
+nameBox.onchange = () => { settings.name = nameBox.value.trim(); applySettings(); };
+void serverHere().then((s) => { if (s) { document.body.classList.add('has-server'); $('online-line').textContent = s.players ? `${s.players} playing now. Bots fill the empty places` : 'Bots fill the empty places until people join'; } });
+
+function goOnline(room: string): void {
+  online?.leave();
+  settings.name = nameBox.value.trim(); applySettings();
+  $('line').textContent = 'Connecting';
+  sound.start();
+  online = new Online(settings.name, settings.agent, room, {
+    joined: (code) => {
+      const again = !!net && document.body.classList.contains('playing');
+      roomCode = code;
+      startGame('online');
+      document.body.classList.remove('paused');
+      $('line').textContent = DEFAULT_LINE;
+      if (!again) setPlaying(true);
+    },
+    snapshot: (s) => {
+      if (!net) return;
+      const { events, moved } = net.receive(s, performance.now());
+      const b = before[ME];
+      if (Math.hypot(moved.x, moved.y, moved.z) < 2) { b.x += moved.x; b.y += moved.y; b.z += moved.z; } else before[ME] = poseOf(me);
+      if (net.recast) { net.recast = false; recast(); }
+      for (const e of events) handle(e);
+    },
+    waiting: (line) => { $('line').textContent = line; if (net) say(line); },
+    failed: (line) => {
+      if (net) { setPlaying(false); startGame('match'); }
+      document.body.classList.remove('paused');
+      $('line').textContent = line;
+    },
+  });
+}
+$('quick').onclick = () => goOnline('');
+$('private').onclick = () => goOnline('NEW');
+const joinCode = () => { const c = codeBox.value.trim().toUpperCase(); if (c) goOnline(c); else codeBox.focus(); };
+$('join').onclick = joinCode;
+codeBox.onkeydown = (e) => { if (e.key === 'Enter') joinCode(); };
 input.onPause = () => setPlaying(false);
 const touchMode = () => document.body.classList.toggle('touch', input.touch);
 input.onTouchMode = touchMode;
@@ -320,9 +378,9 @@ function drawScores(): void {
   const rows = [me.team, 1 - me.team].map((t) => {
     const team = world.players.filter((p) => p.team === t).sort((a, b) => b.kills - a.kills || a.deaths - b.deaths);
     return `<tbody class="${t === me.team ? 'ours' : 'theirs'}">${team.map((p) =>
-      `<tr class="${p.alive ? '' : 'down'}"><th scope="row">${p.name}</th><td>${AGENTS[p.agent].name}</td><td>${p.team === me.team ? money(p.credits) : ''}</td><td>${p.kills}</td><td>${p.deaths}</td></tr>`).join('')}</tbody>`;
+      `<tr class="${p.alive ? '' : 'down'}"><th scope="row">${esc(p.name)}</th><td>${AGENTS[p.agent].name}</td><td>${p.team === me.team ? money(p.credits) : ''}</td><td>${p.kills}</td><td>${p.deaths}</td></tr>`).join('')}</tbody>`;
   });
-  $('scores').innerHTML = `<table><thead><tr><th scope="col">Player</th><td>Agent</td><td>Credits</td><td>Kills</td><td>Deaths</td></tr></thead>${rows.join('')}</table>`;
+  $('scores').innerHTML = `${net ? `<p>Game code ${roomCode}, ${Math.round(net.ping)} ms</p>` : ''}<table><thead><tr><th scope="col">Player</th><td>Agent</td><td>Credits</td><td>Kills</td><td>Deaths</td></tr></thead>${rows.join('')}</table>`;
 }
 
 function replay(el: HTMLElement, cls: string): void {
@@ -349,12 +407,14 @@ function heard(x: number, z: number, make: () => void): void {
 
 const REASONS = { elimination: 'Team eliminated', time: 'Time ran out', exploded: 'The flare went off', defused: 'Flare defused' };
 
-function handle(e: GameEvent): void {
+/** `predicted` marks what the own player did a moment ago, before the server has confirmed it. */
+function handle(e: Heard, predicted = false): void {
   switch (e.type) {
-    case 'shot': shot(e); return;
+    case 'shot': shot(e, predicted); return;
     case 'hit': hit(e); return;
     case 'respawn': targets?.respawn(e.by); return;
     case 'round': {
+      if (net && world.match!.round === 1) stats.shots = stats.hits = stats.heads = stats.kills = 0;
       input.face(me.yaw); watching = ME; owed = 0;
       world.players.forEach((p, i) => { before[i] = poseOf(p); eyes[i] = eyeHeight(p); });
       const m = world.match!, swapped = m.round === MATCH.half + 1;
@@ -371,9 +431,9 @@ function handle(e: GameEvent): void {
     case 'match-end': {
       const won = e.winner === me.team, m = world.match!;
       setPlaying(false);
-      document.body.classList.remove('paused');
-      $('line').textContent = `${won ? 'You won' : 'You lost'} ${m.score[me.team]}–${m.score[1 - me.team]}. You got ${me.kills} kills and died ${me.deaths} times.`;
-      $('play').focus();
+      if (!net) document.body.classList.remove('paused');
+      $('line').textContent = `${won ? 'You won' : 'You lost'} ${m.score[me.team]}–${m.score[1 - me.team]}. You got ${me.kills} kills and died ${me.deaths} times.${net ? ' The next match starts in a moment, press Resume to stay.' : ''}`;
+      if (!net) $('play').focus();
       return;
     }
     case 'exploded': effects.explode(e.x, e.z); heard(e.x, e.z, () => sound.explode()); if (!me.alive && watching === ME) replay(hurt, 'hit'); return;
@@ -389,7 +449,7 @@ function handle(e: GameEvent): void {
       return;
     case 'cast': {
       const p = world.players[e.by];
-      if (e.by === ME) sound.skill(e.kind); else heard(p.x, p.z, () => sound.skill(e.kind));
+      if (e.by === ME) sound.skill(e.kind); else heard(e.ox ?? p.x, e.oz ?? p.z, () => sound.skill(e.kind));
       if (e.kind === 'eclipse' && p.team !== me.team) announce('Eclipse', 'You can only see a few metres', 'bad');
       return;
     }
@@ -400,7 +460,7 @@ function handle(e: GameEvent): void {
     case 'pickup': if (e.by === ME) { sound.equip(); announce('You have the flare', 'Plant it at A or B'); } return;
   }
   const mine = e.by === ME, p = world.players[e.by];
-  const play = (make: () => void) => { if (mine) make(); else heard(p.x, p.z, make); };
+  const play = (make: () => void) => { if (mine) make(); else heard(e.ox ?? p.x, e.oz ?? p.z, make); };
   switch (e.type) {
     case 'planting': case 'defusing': play(() => sound.planting()); break;
     case 'reload': play(() => sound.reload(weaponOf(p).reload)); break;
@@ -412,22 +472,25 @@ function handle(e: GameEvent): void {
   }
 }
 
-function shot(e: Extract<GameEvent, { type: 'shot' }>): void {
+function shot(e: Extract<Heard, { type: 'shot' }>, predicted: boolean): void {
   at.set(e.x, e.y, e.z);
   shotDir.set(e.dx, e.dy, e.dz);
   if (e.by === ME) {
-    if (e.pellet === 0) { stats.shots++; gun.fire(e.weapon); sound.shot(e.weapon); }
+    // Online, the bang is instant and the server says a moment later where the bullet went.
+    if (e.pellet === 0 && (predicted || !net)) { stats.shots++; gun.fire(e.weapon); sound.shot(e.weapon); }
+    if (predicted) return;
     muzzle.set(0.12, -0.1, -0.7).applyQuaternion(camera.quaternion).add(camera.position);
   } else {
     const p = world.players[e.by];
-    if (e.pellet === 0) heard(p.x, p.z, () => sound.shot(e.weapon));
-    muzzle.set(p.x, p.y + eyeHeight(p) - 0.35, p.z).addScaledVector(shotDir, 0.8);
+    const x = e.ox ?? p.x, z = e.oz ?? p.z;
+    if (e.pellet === 0) heard(x, z, () => sound.shot(e.weapon));
+    muzzle.set(x, Math.max(0, p.y) + eyeHeight(p) - 0.35, z).addScaledVector(shotDir, 0.8);
   }
   effects.tracer(muzzle, at);
   if (e.surface) effects.impact(at, dir.set(e.surface.nx, e.surface.ny, e.surface.nz));
 }
 
-function hit(e: Extract<GameEvent, { type: 'hit' }>): void {
+function hit(e: Extract<Heard, { type: 'hit' }>): void {
   const head = e.zone === 'head', by = world.players[e.by], victim = world.players[e.target], bullet = WEAPONS.some((w) => w.name === e.cause);
   targets?.hit(e.target, e.killed, shotDir.x, shotDir.z);
   fighters?.hit(e.target, shotDir.x, shotDir.z);
@@ -435,7 +498,7 @@ function hit(e: Extract<GameEvent, { type: 'hit' }>): void {
   if (e.target === ME) {
     sound.hurt();
     // Point the arc at whoever fired: 0 degrees is straight ahead.
-    const away = Math.atan2(-(by.x - me.x), -(by.z - me.z)) - input.yaw;
+    const away = Math.atan2(-((e.ox ?? by.x) - me.x), -((e.oz ?? by.z) - me.z)) - input.yaw;
     hurt.style.setProperty('--a', `${(-away * 180) / Math.PI}deg`);
     replay(hurt, 'hit');
   }
@@ -462,9 +525,24 @@ function hit(e: Extract<GameEvent, { type: 'hit' }>): void {
 // --- main loop ----------------------------------------------------------------------------------
 
 let last = performance.now(), owed = 0, eyeY = 1.45, lastYaw = 0, lastPitch = 0;
-let frames = 0, since = 0, slow = 0, fpsBefore = 0;
+let sinceSpot = 0, frames = 0, since = 0, slow = 0, fpsBefore = 0;
 
-function advance(dt: number): void {
+function advance(dt: number, now: number): void {
+  if (net) {
+    if (!net.ready) return;
+    owed += dt * net.pace;
+    const rows = []; let first = 0;
+    while (owed >= TICK) {
+      owed -= TICK;
+      before[ME] = poseOf(me); eyes[ME] = eyeHeight(me);
+      const t = net.tick(input.sample(), now);
+      first ||= t.seq; rows.push(t.row);
+      for (const e of t.events) handle(e, true);
+    }
+    online?.send(first, rows);
+    if ((sinceSpot += dt) > 0.18 && world.match) { sinceSpot = 0; spot(); }
+    return;
+  }
   owed += dt;
   while (owed >= TICK && input.active) {
     owed -= TICK;
@@ -478,6 +556,7 @@ function spot(): void {
   seen.clear();
   const facing = (a: Player, b: Player) => (b.x - a.x) * -Math.sin(a.yaw) + (b.z - a.z) * -Math.cos(a.yaw) > 0.4 * Math.hypot(b.x - a.x, b.z - a.z);
   for (const o of world.players) {
+    if (net?.hidden(o.id)) continue;
     if (o.team !== me.team && o.alive && o.revealed > 0) seen.add(o.id);
     else if (o.team !== me.team && o.alive && world.players.some((p) => p.team === me.team && p.alive && facing(p, o) && canSee(world, p, o))) seen.add(o.id);
   }
@@ -494,10 +573,16 @@ const mixAngle = (a: number, b: number, k: number) => a + (b - a - Math.PI * 2 *
 
 function frame(now: number): void {
   requestAnimationFrame(frame);
-  const real = (now - last) / 1000, dt = Math.min(0.1, real);
+  const real = (now - last) / 1000, dt = Math.min(net ? 0.25 : 0.1, real);
   last = now;
-  if (input.active) { input.frame(dt); advance(dt); }
-  const playing = input.active;
+  if (input.active) input.frame(dt);
+  if (net) {
+    for (const e of net.place(now, dt)) handle(e);
+    world.players.forEach((p, i) => { if (i !== ME) { before[i] = poseOf(p); eyes[i] = eyeHeight(p); } });
+  }
+  // An online match does not wait for anyone who opens the menu.
+  const playing = input.active || !!net;
+  if (playing) advance(dt, now);
 
   // Draw between the last two ticks, but turn with the newest mouse position.
   const k = Math.min(1, owed / TICK), mix = (a: number, b: number) => a + (b - a) * k;
@@ -505,6 +590,7 @@ function frame(now: number): void {
     const b = before[i], o = poses[i];
     o.x = mix(b.x, p.x); o.y = mix(b.y, p.y); o.z = mix(b.z, p.z); o.yaw = mixAngle(b.yaw, p.yaw, k); o.pitch = mix(b.pitch, p.pitch);
   });
+  if (net) { const o = poses[ME]; o.x += net.nudge.x; o.y += net.nudge.y; o.z += net.nudge.z; }
   chooseView();
   const v = world.players[watching], pose = poses[watching];
   const y = pose.y + (v.alive ? mix(eyes[watching], eyeHeight(v)) : 0.35);
@@ -547,7 +633,7 @@ function watchFps(real: number): void {
   if (since < 1) return;
   const fps = frames / since;
   frames = since = 0;
-  text('fps', `${Math.round(fps)} FPS${scale < 1 ? ` · ${Math.round(scale * 100)}% res` : ''}`);
+  text('fps', `${Math.round(fps)} FPS${scale < 1 ? ` · ${Math.round(scale * 100)}% res` : ''}${net ? ` · ${Math.round(net.ping)} ms` : ''}`);
   slow = fps < 42 ? slow + 1 : 0;
   if (slow < 3 || scale < 0.65 || fpsBefore < 0) return;
   slow = 0;
@@ -567,5 +653,5 @@ requestAnimationFrame(frame);
 
 if (location.search.includes('debug')) {
   console.log(`map baked in ${Math.round(bakeTime)} ms`);
-  Object.assign(window, { solaris: { get world() { return world; }, input, renderer, stats, MOVE, cellAt, get watching() { return watching; } } });
+  Object.assign(window, { solaris: { get world() { return world; }, get net() { return net; }, get online() { return online; }, input, renderer, stats, MOVE, cellAt, get watching() { return watching; } } });
 }

@@ -135,6 +135,18 @@ button,input{font:inherit;color:inherit}
 #go{display:grid;gap:8px;margin-bottom:10px}
 #go button{min-height:50px;border:0;background:#f7efe024;font-weight:600;font-size:18px;cursor:pointer}
 #go button:hover{background:#f7efe03d}
+#online{display:none;margin:0 0 14px}
+.has-server #online{display:grid;gap:8px}
+#online button{min-height:44px;border:0;background:#f7efe024;font-weight:600;cursor:pointer;padding:0 14px}
+#online button:hover{background:#f7efe03d}
+#online #quick{min-height:50px;font-size:18px;background:#1f9195;color:#fff}#online #quick:hover{background:#27a5a9}
+#online div{display:grid;grid-template-columns:1fr auto;gap:8px}
+#online div:last-of-type{grid-template-columns:1fr auto auto}
+#online input{min-width:0;min-height:44px;border:0;background:#f7efe0;color:var(--ink);padding:0 12px;user-select:text;-webkit-user-select:text}
+#online input::placeholder{color:#4b6066}
+#code{text-transform:uppercase}
+#online p{margin:0;font-size:15px}
+#scores p{margin:0 0 8px;font-size:15px}
 #resume{display:none}.paused #resume{display:block}
 #go #resume,body:not(.paused) #go #play{background:var(--hot);color:#1d0d07}
 #go #resume:hover,body:not(.paused) #go #play:hover{background:#ff7b57}
@@ -218,6 +230,11 @@ fieldset label:has(:focus-visible){outline:2px solid var(--bone);outline-offset:
   <h1>Solaris</h1>
   <p id="line"></p>
   <div id="go"><button id="resume">Resume</button><button id="play">New 5v5 match with bots</button><button id="range">Practice range</button></div>
+  <section id="online" aria-label="Online">
+    <div><input id="name" maxlength="14" placeholder="Your name" aria-label="Your name" autocomplete="off"><button id="quick">Play online</button></div>
+    <p id="online-line"></p>
+    <div><input id="code" maxlength="5" placeholder="Game code" aria-label="Game code" autocomplete="off" spellcheck="false"><button id="join">Join</button><button id="private">Private game</button></div>
+  </section>
   <fieldset id="agents"><legend><span>Agent</span></legend></fieldset>
   <dl id="kit"></dl>
   <div class="row"><label for="sens">Sensitivity</label><input id="sens" type="range" min="0.1" max="4" step="0.05"><output id="sens-out"></output></div>

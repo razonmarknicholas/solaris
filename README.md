@@ -4,7 +4,7 @@ Isang orihinal na 5v5 tactical shooter para sa PC browser at phone. Three.js + T
 
 **Alam na kulang:** sa laban ng bots, 50–56% ang panalo ng umaatake (`npm run balance`). Bots pa lang ang batayan; kailangan ng totoong playtest.
 
-**Ngayon:** 5v5 laban sa bots sa mapang Aphelion, at practice range. May rounds, flare (ang bomba ng larong ito) na itinatanim at dini-defuse, palit ng panig pagkatapos ng round 6, minimap, scoreboard at panonood sa kakampi kapag patay. May credits, shield, limang baril, bilihan, at baril na naiiwan sa sahig. May apat na agents na may tig-tatlong skill, at ginagamit din ng bots ang mga ito. Wala pang online.
+**Ngayon:** 5v5 laban sa bots sa mapang Aphelion, at practice range. May rounds, flare (ang bomba ng larong ito) na itinatanim at dini-defuse, palit ng panig pagkatapos ng round 6, minimap, scoreboard at panonood sa kakampi kapag patay. May credits, shield, limang baril, bilihan, at baril na naiiwan sa sahig. May apat na agents na may tig-tatlong skill, at ginagamit din ng bots ang mga ito. May online na rin sa sariling dedicated server, pero wala pa itong hosting.
 
 ## Commands
 
@@ -27,13 +27,38 @@ npm run balance -- 14
 `balance` = maraming laban ng bots, para makita kung patas ang mapa at mga numero. `dev` = live build sa http://localhost:5173. `check` = types, tests at `dist/index.html` (isang file, puwede sa WebView).
 Kailangan ang Node 22.18 pataas.
 
+## Online
+
+```bash
+npm run server
+```
+
+Bubuksan nito ang laro at ang game server sa http://localhost:8080. Lalabas lang ang **Play online** kapag galing sa server ang page. Para subukan ang mabagal na koneksyon (ms bawat direksyon):
+
+```bash
+LAG=60 npm run server
+```
+
+Settings: `PORT`, `LAG`, `MAX_ROOMS`, `ORIGINS`, at `PROXY=1` kung nasa likod ng proxy ng hosting. Sukat ng bigat: `npm run load`.
+
+- Prediction (`src/net/client.ts`): agad gumagalaw ang sarili; inuulit ang mga utos na hindi pa nakikita ng server.
+- Lag compensation (`src/server/room.ts`): hanggang 250 ms, tinitingnan ng server kung nasaan ang kalaban noong bumaril ka.
+- Panlaban sa wallhack (`sight.ts`, `view.ts`): hindi ipinapadala ang kalabang hindi nakikita ng team mo, pati pera nila at kung nasaan ang flare. Pabilog lang ang lugar ng tunog.
+- Walang speedhack: isang utos bawat tick, hanggang 12 tick na habol.
+- Hindi ipinapadala ang random na kalat ng bala, kaya hindi ito matatanggal ng cheat.
+- Umalis o nadiskonek: bot ang papalit, at 2 minutong nakalaan ang puwesto.
+
+Nasukat: 10 tao sa isang laban ay 1.5% ng isang core at mga 12 KB/s bawat tao.
+
 ## Istruktura
 
 | Folder | Laman | Bawal |
 |---|---|---|
 | `src/sim/` | Lahat ng patakaran: galaw, bala, damage, mapa, mga numero (`rules.ts`) | DOM, Three.js, orasan, `Math.random` |
 | `src/client/` | Itsura, tunog, input, HUD | Magpasya kung ano ang nangyari sa laban |
-| `test/` | Tests ng `src/sim` | |
+| `src/net/` | Mga mensahe, at ang kopya ng laban sa device ng player | DOM, sockets |
+| `src/server/` | Dedicated server: rooms, ano ang puwedeng makita ng bawat isa | Magtiwala sa client |
+| `test/` | Tests ng rules at ng server | |
 
 `step(world, commands)` lang ang nagpapausad ng laro, 64 beses bawat segundo. `Command` (pindot at direksyon ng tingin) lang ang galing sa player; `GameEvent` ang lumalabas para sa itsura at tunog. Plain data ang `World`, kaya puwedeng ipadala at ulitin.
 
@@ -70,7 +95,7 @@ Hindi nito mapipigilan ang aimbot: totoong pindot at tingin pa rin ang ipinapada
 - [x] 0. Setup
 - [x] 1. Movement
 - [x] 2. Shooting
-- [ ] 3. Dedicated game server: prediction, interpolation, lag compensation (itinabi muna; kailangan bago ang online)
+- [x] 3. Dedicated game server: prediction, interpolation, lag compensation (wala pang hosting)
 - [x] 4. Rounds: 5v5, plant/defuse, palit ng panig
 - [x] 5. Pera at bilihan
 - [x] 6. Unang mapa: Aphelion (kailangan pa ng playtest ng totoong players)

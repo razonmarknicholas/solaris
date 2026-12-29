@@ -37,6 +37,20 @@ export function createMatch(map: GameMap, opts: { seed: number; skill: number; h
   return world;
 }
 
+/** Put a person in a bot's seat, keeping the score, money and gear of the seat. */
+export function takeSeat(world: World, id: number, name: string, agent: number): void {
+  const p = world.players[id], m = world.match!;
+  p.kind = 'human'; p.mind = null; p.name = name;
+  if (p.agent !== agent) { p.agent = agent; p.ult = 0; if (p.receipt.skill) { p.credits += p.receipt.skill.paid; p.receipt.skill = null; } p.charges[1] = 0; }
+  // Nothing has happened yet, so undo what the bot bought.
+  if (m.round === 1 && m.phase === 'prep') { strip(p); p.credits = MONEY.start; refill(p); }
+}
+/** Hand a seat back to a bot. */
+export function leaveSeat(world: World, id: number): void {
+  const p = world.players[id];
+  p.kind = 'bot'; p.name = NAMES[id]; p.mind = newMind(p.yaw); p.using = 0;
+}
+
 export const isAttacker = (world: World, p: Player): boolean => p.team === world.match!.attackers;
 
 /** During prep each side is fenced into its own start zone. */
@@ -93,11 +107,12 @@ export function useAction(world: World, p: Player): 'plant' | 'defuse' | null {
   return null;
 }
 
-export function runUse(world: World, p: Player, held: boolean, events: GameEvent[]): void {
+export function runUse(world: World, p: Player, held: boolean, events: GameEvent[], predict = false): void {
   const m = world.match!, action = held ? useAction(world, p) : null;
   if (!action) { p.using = 0; return; }
   if (p.using === 0) events.push({ type: action === 'plant' ? 'planting' : 'defusing', by: p.id });
   p.using += TICK;
+  if (predict) return; // only the server finishes a plant or a defuse
   if (action === 'plant' && p.using >= MATCH.plant) {
     p.using = 0;
     m.flare = { state: 'planted', carrier: -1, x: p.x, z: p.z, site: letterAt(world.map, p.x, p.z) as 'A' | 'B' };
