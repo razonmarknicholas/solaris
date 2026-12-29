@@ -1,6 +1,6 @@
 // The shape of the game state, and small questions about it. Everything here is plain data,
 // so it can be copied, sent over a network and replayed.
-import { BODY, MOVE, TARGET_HP, WEAPONS } from './rules.ts';
+import { BODY, MOVE, PISTOL, PLAYER_HP, TARGET_HP, WEAPONS } from './rules.ts';
 import type { WeaponDef } from './rules.ts';
 import type { GameMap } from './map.ts';
 
@@ -19,12 +19,18 @@ export interface Command {
   reload: boolean;
   /** Hold to plant or defuse. */
   use: boolean;
-  /** Weapon slot to switch to, or -1. */
+  /** Hold to look through a scope. */
+  aim: boolean;
+  /** Throw the main gun on the ground for a teammate. */
+  drop: boolean;
+  /** Slot to switch to: 0 main gun, 1 pistol, or -1. */
   slot: number;
+  /** Index into SHOP to buy, or to sell back if bought this round. -1 for nothing. */
+  buy: number;
 }
 
 export const IDLE: Command = {
-  moveX: 0, moveY: 0, yaw: 0, pitch: 0, jump: false, crouch: false, walk: false, fire: false, reload: false, use: false, slot: -1,
+  moveX: 0, moveY: 0, yaw: 0, pitch: 0, jump: false, crouch: false, walk: false, fire: false, reload: false, use: false, aim: false, drop: false, slot: -1, buy: -1,
 };
 
 /** Plain data only, so state can be copied, sent and replayed. */
@@ -46,7 +52,15 @@ export interface Player {
   crouch: number;
   hp: number; maxHp: number; alive: boolean; respawnIn: number;
   slot: number;
-  ammo: number[];
+  /** What each slot holds, as indexes into WEAPONS. Slot 0 is -1 when empty. */
+  guns: [number, number];
+  ammo: [number, number];
+  shield: number;
+  credits: number;
+  /** What this round's purchases replaced, so they can be undone. Null means nothing to undo. */
+  receipt: { gun: { had: number; ammo: number; paid: number } | null; shield: { had: number; paid: number } | null };
+  /** 0 from the hip, 1 fully scoped. */
+  scope: number;
   cooldown: number;
   /** Seconds left; 0 means not reloading. */
   reloading: number;
@@ -57,6 +71,7 @@ export interface Player {
   jumpBuffer: number;
   jumpHeld: boolean;
   fireHeld: boolean;
+  useHeld: boolean;
   stride: number;
   rng: number;
 }
@@ -88,6 +103,10 @@ export interface Match {
   flare: { state: 'carried' | 'dropped' | 'planted' | 'defused' | 'exploded'; carrier: number; x: number; z: number; site: Site };
   winner: number;
   reason: Reason;
+  /** Rounds each team has lost in a row. */
+  losses: [number, number];
+  /** Guns lying on the ground. `wait` stops whoever threw one from picking it straight up. */
+  drops: { weapon: number; ammo: number; x: number; z: number; wait: number }[];
   /** The attacking bots' plan, and when they leave their waiting spots. */
   plan: { site: Site; go: number };
   /** The site where defenders last saw attackers. */
@@ -100,12 +119,13 @@ export interface World { tick: number; map: GameMap; players: Player[]; match: M
 
 export type Zone = 'head' | 'body';
 export type GameEvent =
-  | { type: 'shot'; by: number; slot: number; dx: number; dy: number; dz: number; x: number; y: number; z: number;
+  | { type: 'shot'; by: number; weapon: number; pellet: number; dx: number; dy: number; dz: number; x: number; y: number; z: number;
       surface: { nx: number; ny: number; nz: number } | null }
-  | { type: 'hit'; by: number; target: number; zone: Zone; damage: number; killed: boolean; x: number; y: number; z: number }
+  | { type: 'hit'; by: number; target: number; weapon: number; zone: Zone; damage: number; killed: boolean; x: number; y: number; z: number }
   | { type: 'reload' | 'reloaded' | 'dry' | 'jump' | 'step' | 'respawn'; by: number }
   | { type: 'land'; by: number; speed: number }
-  | { type: 'equip'; by: number; slot: number }
+  | { type: 'equip'; by: number; weapon: number }
+  | { type: 'bought' | 'sold' | 'refused' | 'gun-taken'; by: number }
   | { type: 'pickup' | 'drop' | 'planting' | 'defusing' | 'planted' | 'defused'; by: number }
   | { type: 'exploded'; by: number; x: number; z: number }
   | { type: 'round'; by: number }
@@ -118,8 +138,9 @@ export const DEG = Math.PI / 180;
 export function makePlayer(id: number, kind: Player['kind'], x: number, z: number): Player {
   return {
     id, kind, name: '', team: -1, kills: 0, deaths: 0, using: 0, mind: null, x, y: 0, z, vx: 0, vy: 0, vz: 0, yaw: 0, pitch: 0, grounded: true, crouch: 0,
-    hp: TARGET_HP, maxHp: TARGET_HP, alive: true, respawnIn: 0, slot: 0, ammo: WEAPONS.map((w) => w.mag),
-    cooldown: 0, reloading: 0, equipping: 0, heat: 0, sinceShot: 9, jumpBuffer: 0, jumpHeld: false, fireHeld: false,
+    hp: kind === 'target' ? TARGET_HP : PLAYER_HP, maxHp: kind === 'target' ? TARGET_HP : PLAYER_HP, alive: true, respawnIn: 0,
+    slot: 0, guns: [0, PISTOL], ammo: [WEAPONS[0].mag, WEAPONS[PISTOL].mag], shield: 0, credits: 0, receipt: { gun: null, shield: null }, scope: 0,
+    cooldown: 0, reloading: 0, equipping: 0, heat: 0, sinceShot: 9, jumpBuffer: 0, jumpHeld: false, fireHeld: false, useHeld: false,
     stride: 0, rng: (0x9e3779b9 * (id + 1)) >>> 0,
   };
 }
@@ -131,12 +152,16 @@ export function createWorld(map: GameMap): World {
 }
 
 export const eyeHeight = (p: Player): number => BODY.eyeStand + (BODY.eyeCrouch - BODY.eyeStand) * p.crouch;
-export const weaponOf = (p: Player): WeaponDef => WEAPONS[p.slot];
+export const weaponOf = (p: Player): WeaponDef => WEAPONS[p.guns[p.slot]];
+
+export function refill(p: Player): void {
+  p.ammo = [p.guns[0] < 0 ? 0 : WEAPONS[p.guns[0]].mag, WEAPONS[p.guns[1]].mag];
+}
 
 /** Current cone half-angle in degrees. The crosshair draws exactly this. */
 export function spreadOf(p: Player): number {
   const s = weaponOf(p).spread;
-  let deg = s.base + s.perShot * Math.min(p.heat, s.maxShots);
+  let deg = s.base + (s.scoped - s.base) * p.scope + s.perShot * Math.min(p.heat, s.maxShots);
   // The first quarter of run speed is free, so a counter-strafe is accurate as soon as it bites.
   const pace = Math.hypot(p.vx, p.vz) / MOVE.runSpeed;
   deg += s.move * Math.min(1, Math.max(0, (pace - 0.25) / 0.75));

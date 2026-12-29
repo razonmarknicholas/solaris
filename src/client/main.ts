@@ -1,14 +1,15 @@
 import * as THREE from 'three';
 import { APHELION, RANGE, cellAt, raycastMap } from '../sim/map.ts';
 import type { GameMap } from '../sim/map.ts';
-import { MATCH, MOVE, TICK, WEAPONS } from '../sim/rules.ts';
-import { createWorld, eyeHeight, spreadOf, step } from '../sim/world.ts';
+import { MATCH, MOVE, SHOP, TICK, WEAPONS } from '../sim/rules.ts';
+import { createWorld, eyeHeight, spreadOf, step, weaponOf } from '../sim/world.ts';
 import type { GameEvent, Player, World } from '../sim/world.ts';
 import { createMatch, isAttacker, useAction } from '../sim/match.ts';
 import { canSee } from '../sim/bots.ts';
+import { budget, canShop, dropNear, owns } from '../sim/shop.ts';
 import { Sound } from './audio.ts';
 import { Effects } from './effects.ts';
-import { Fighters, Flare } from './fighters.ts';
+import { Fighters, Flare, GroundGuns } from './fighters.ts';
 import type { Pose } from './fighters.ts';
 import { Input } from './input.ts';
 import { buildMapMesh, buildMarkings, buildSky, SUN } from './mapmesh.ts';
@@ -34,10 +35,10 @@ const stage = $('stage');
 const renderer = new THREE.WebGLRenderer({ canvas: $<HTMLCanvasElement>('view'), antialias: true, powerPreference: 'high-performance' });
 renderer.autoClear = false;
 const scene = new THREE.Scene(), camera = new THREE.PerspectiveCamera(FOV, 1, 0.05, 120);
-const effects = new Effects(), gun = new ViewModel(), sound = new Sound(), input = new Input(stage), flare = new Flare(), minimap = new Minimap($<HTMLCanvasElement>('map'));
+const effects = new Effects(), gun = new ViewModel(), sound = new Sound(), input = new Input(stage), flare = new Flare(), ground = new GroundGuns(), minimap = new Minimap($<HTMLCanvasElement>('map'));
 const sunLight = new THREE.DirectionalLight('#ffd9b0', 2.2);
 sunLight.position.copy(SUN);
-scene.add(buildSky(), effects.group, flare.group, sunLight, new THREE.HemisphereLight('#d3e6e8', '#a08670', 2.1));
+scene.add(buildSky(), effects.group, flare.group, ground.group, sunLight, new THREE.HemisphereLight('#d3e6e8', '#a08670', 2.1));
 camera.rotation.order = 'YXZ';
 
 // --- the current game -----------------------------------------------------------------------------
@@ -129,6 +130,44 @@ radios('skill', String(settings.skill), (v) => { settings.skill = Number(v); if 
 // --- menu -------------------------------------------------------------------------------------
 
 const DEFAULT_LINE = 'Two teams, one flare. Plant it at A or B, or stop them. First to 7 rounds.';
+// --- shop ---------------------------------------------------------------------------------------
+
+const shop = $('shop'), goods = $('goods');
+let shopOpen = false, shopDrawn = '';
+const money = (n: number) => n.toLocaleString('en-US');
+SHOP.forEach((item, i) => {
+  const b = document.createElement('button');
+  const w = item.kind === 'gun' ? WEAPONS[item.weapon] : null;
+  const facts = w ? `${w.pellets > 1 ? `${w.pellets} × ` : ''}${w.damage} damage, ${w.mag} rounds${w.zoom ? ', scope' : ''}` : `+${item.kind === 'shield' ? item.amount : 0} protection`;
+  b.innerHTML = `<kbd>${i + 1}</kbd><strong>${item.name}</strong><span class="price"></span><small>${facts}</small>`;
+  b.onclick = () => input.purchase(i);
+  goods.append(b);
+});
+input.onShop = (open) => { shopOpen = open; shopDrawn = ''; shop.classList.toggle('on', open); document.body.classList.toggle('shopping', open); };
+$('shop-close').onclick = () => input.shop(false);
+$('give').onclick = () => input.throwGun();
+
+function drawShop(): void {
+  if (!shopOpen) return;
+  if (!canShop(world, me)) { input.shop(false); return; }
+  const mates = world.players.filter((p) => p.team === me.team && p !== me);
+  const key = JSON.stringify([me.credits, me.guns, me.shield, me.receipt, mates.map((p) => [p.credits, p.guns[0], p.shield])]);
+  if (key === shopDrawn) return;
+  shopDrawn = key;
+  const free = !world.match;
+  $('purse').textContent = free ? 'Everything is free here' : `${money(me.credits)} credits`;
+  [...goods.children].forEach((el, i) => {
+    const item = SHOP[i], b = el as HTMLButtonElement, mine = owns(me, i);
+    const bought = !free && mine && !!me.receipt[item.kind];
+    b.classList.toggle('mine', mine);
+    b.classList.toggle('poor', !mine && !free && budget(me, item.kind) < item.price);
+    b.querySelector('.price')!.textContent = bought ? 'Sell back' : mine ? 'Owned' : free ? 'Free' : money(item.price);
+  });
+  $('give').hidden = free || me.guns[0] < 0;
+  $('mates').innerHTML = free ? '' : `<table>${mates.map((p) =>
+    `<tr><th scope="row">${p.name}</th><td>${p.guns[0] < 0 ? 'Ember' : WEAPONS[p.guns[0]].name}</td><td>${p.shield ? `+${p.shield}` : ''}</td><td>${money(p.credits)}</td></tr>`).join('')}</table>`;
+}
+
 function setPlaying(on: boolean): void {
   document.body.classList.toggle('playing', on);
   if (on) { sound.start(); input.capture(); return; }
@@ -164,9 +203,9 @@ const cross = $('cross'), marker = $('marker'), kill = $('kill'), feed = $('feed
 let gap = 0, crossDrawn = -1, streak = 0, streakLeft = 0, scoresDrawn = 0;
 
 function hud(dt: number): void {
-  const w = WEAPONS[me.slot];
+  const w = weaponOf(me);
   // The gap is the real spread cone projected onto the screen.
-  const px = (Math.tan((spreadOf(me) * Math.PI) / 180) / Math.tan((FOV * Math.PI) / 360)) * (innerHeight / 2);
+  const px = (Math.tan((spreadOf(me) * Math.PI) / 180) / Math.tan((camera.fov * Math.PI) / 360)) * (innerHeight / 2);
   gap += (px - gap) * Math.min(1, dt * 30);
   const g = Math.round(3 + gap);
   if (g !== crossDrawn) { crossDrawn = g; cross.style.setProperty('--g', `${g}px`); }
@@ -175,15 +214,24 @@ function hud(dt: number): void {
   text('ammo', me.reloading > 0 ? '…' : String(me.ammo[me.slot]));
   text('mag', `/ ${w.mag}`);
   text('note', me.reloading > 0 ? 'Reloading' : me.ammo[me.slot] <= w.mag * 0.2 ? 'Low ammo' : '');
+  text('other', me.guns[1 - me.slot] < 0 ? '' : `${2 - me.slot}  ${WEAPONS[me.guns[1 - me.slot]].name}`);
+  toggle('stage', 'scoped', me.alive && me.scope > 0.6);
+  toggle('hud', 'no-cross', w.zoom > 0);
+  toggle('t-scope', 'can', me.alive && w.zoom > 0);
+  toggle('t-shop', 'can', canShop(world, me));
+  drawShop();
   const m = world.match;
   if (!m) {
     text('s-kills', String(stats.kills));
     text('s-acc', stats.shots ? `${Math.round((stats.hits / stats.shots) * 100)}%` : '–');
+    text('tip', stats.shots || shopOpen ? '' : input.touch ? 'Tap Buy to try any gun' : 'Press B to try any gun');
     text('s-head', stats.hits ? `${Math.round((stats.heads / stats.hits) * 100)}%` : '–');
     return;
   }
 
   text('hp', String(me.hp));
+  text('armour', me.shield ? `+${me.shield}` : '');
+  text('credits', `${money(me.credits)} credits`);
   text('us', String(m.score[me.team])); text('them', String(m.score[1 - me.team]));
   const left = Math.max(0, Math.ceil(m.timeLeft));
   // The exact fuse is not shown: you hear it.
@@ -195,15 +243,17 @@ function hud(dt: number): void {
   text('us-left', `${count(me.team)} alive`); text('them-left', `${count(1 - me.team)} alive`);
 
   const action = useAction(world, me), key = input.touch ? 'Hold Use' : 'Hold F';
-  toggle('t-use', 'can', !!action);
   let tip = '';
   if (!me.alive) tip = watching === ME ? 'Your team is down' : `Watching ${world.players[watching].name}`;
-  else if (m.phase === 'prep') tip = attack ? 'You carry the flare. Plant it at A or B.' : 'Hold A and B. Stop the plant.';
+  else if (m.phase === 'prep') tip = shopOpen || (me.guns[0] >= 0 && me.shield) ? '' : input.touch ? 'Tap Buy to get a gun or shield' : 'Press B to buy a gun or shield';
   else if (action && !me.using) tip = `${key} to ${action}`;
   else if (me.using) tip = action === 'plant' ? 'Planting' : 'Defusing';
   else if (m.phase === 'live' && m.flare.carrier === me.id) tip = 'You carry the flare';
   else if (m.phase === 'live' && attack && m.flare.state === 'dropped') tip = 'Flare dropped';
   else if (m.phase === 'planted') tip = attack ? `Guard the flare at ${m.flare.site}` : `Defuse the flare at ${m.flare.site}`;
+  const spare = me.alive && !action && !me.using && me.guns[0] >= 0 ? dropNear(world, me) : -1;
+  if (spare >= 0) tip = `${input.touch ? 'Tap Use' : 'Press F'} to take ${WEAPONS[m.drops[spare].weapon].name}`;
+  toggle('t-use', 'can', !!action || spare >= 0);
   text('tip', tip);
   const need = action === 'defuse' ? MATCH.defuse : MATCH.plant;
   toggle('bar', 'on', me.using > 0);
@@ -219,9 +269,9 @@ function drawScores(): void {
   const rows = [me.team, 1 - me.team].map((t) => {
     const team = world.players.filter((p) => p.team === t).sort((a, b) => b.kills - a.kills || a.deaths - b.deaths);
     return `<tbody class="${t === me.team ? 'ours' : 'theirs'}">${team.map((p) =>
-      `<tr class="${p.alive ? '' : 'down'}"><th scope="row">${p.name}</th><td>${p.kills}</td><td>${p.deaths}</td></tr>`).join('')}</tbody>`;
+      `<tr class="${p.alive ? '' : 'down'}"><th scope="row">${p.name}</th><td>${p.team === me.team ? money(p.credits) : ''}</td><td>${p.kills}</td><td>${p.deaths}</td></tr>`).join('')}</tbody>`;
   });
-  $('scores').innerHTML = `<table><thead><tr><th scope="col">Player</th><td>Kills</td><td>Deaths</td></tr></thead>${rows.join('')}</table>`;
+  $('scores').innerHTML = `<table><thead><tr><th scope="col">Player</th><td>Credits</td><td>Kills</td><td>Deaths</td></tr></thead>${rows.join('')}</table>`;
 }
 
 function replay(el: HTMLElement, cls: string): void {
@@ -257,7 +307,8 @@ function handle(e: GameEvent): void {
       input.face(me.yaw); watching = ME; owed = 0;
       world.players.forEach((p, i) => { before[i] = poseOf(p); eyes[i] = eyeHeight(p); });
       const m = world.match!, swapped = m.round === MATCH.half + 1;
-      announce(isAttacker(world, me) ? 'Attack' : 'Defend', swapped ? 'Sides have swapped' : `Round ${m.round}`);
+      const job = isAttacker(world, me) ? 'Plant the flare at A or B' : 'Hold A and B, stop the plant';
+      announce(isAttacker(world, me) ? 'Attack' : 'Defend', swapped ? `Sides have swapped, credits reset. ${job}` : job);
       effects.clearHoles();
       return;
     }
@@ -278,13 +329,17 @@ function handle(e: GameEvent): void {
     case 'planted': announce('Flare lit', `Site ${world.match!.flare.site}`); sound.planted(); return;
     case 'live': sound.equip(); return;
     case 'defused': case 'drop': return;
+    case 'bought': if (e.by === ME) sound.buy(); return;
+    case 'sold': if (e.by === ME) sound.sell(); return;
+    case 'refused': if (e.by === ME) sound.refuse(); return;
+    case 'gun-taken': return;
     case 'pickup': if (e.by === ME) { sound.equip(); announce('You have the flare', 'Plant it at A or B'); } return;
   }
   const mine = e.by === ME, p = world.players[e.by];
   const play = (make: () => void) => { if (mine) make(); else heard(p.x, p.z, make); };
   switch (e.type) {
     case 'planting': case 'defusing': play(() => sound.planting()); break;
-    case 'reload': play(() => sound.reload(WEAPONS[p.slot].reload)); break;
+    case 'reload': play(() => sound.reload(weaponOf(p).reload)); break;
     case 'step': play(() => sound.step()); break;
     case 'land': play(() => sound.land(e.speed)); if (mine) gun.land(e.speed); break;
     case 'jump': if (mine) sound.jump(); break;
@@ -297,12 +352,11 @@ function shot(e: Extract<GameEvent, { type: 'shot' }>): void {
   at.set(e.x, e.y, e.z);
   shotDir.set(e.dx, e.dy, e.dz);
   if (e.by === ME) {
-    stats.shots++;
-    gun.fire(e.slot); sound.shot(e.slot);
+    if (e.pellet === 0) { stats.shots++; gun.fire(e.weapon); sound.shot(e.weapon); }
     muzzle.set(0.12, -0.1, -0.7).applyQuaternion(camera.quaternion).add(camera.position);
   } else {
     const p = world.players[e.by];
-    heard(p.x, p.z, () => sound.shot(e.slot));
+    if (e.pellet === 0) heard(p.x, p.z, () => sound.shot(e.weapon));
     muzzle.set(p.x, p.y + eyeHeight(p) - 0.35, p.z).addScaledVector(shotDir, 0.8);
   }
   effects.tracer(muzzle, at);
@@ -324,7 +378,7 @@ function hit(e: Extract<GameEvent, { type: 'hit' }>): void {
   if (world.match && e.killed) {
     const row = document.createElement('div');
     const name = (p: Player) => { const s = document.createElement('b'); s.textContent = p.name; s.className = p.team === me.team ? 'ours' : 'theirs'; return s; };
-    row.append(name(by), ` ${WEAPONS[by.slot].name}${head ? ' headshot' : ''} `, name(victim));
+    row.append(name(by), ` ${WEAPONS[e.weapon].name}${head ? ' headshot' : ''} `, name(victim));
     feed.append(row);
     while (feed.childElementCount > 4) feed.firstElementChild!.remove();
     setTimeout(() => row.remove(), 5000);
@@ -393,12 +447,19 @@ function frame(now: number): void {
   camera.position.set(pose.x, eyeY, pose.z);
   if (watching === ME) camera.rotation.set(input.pitch, input.yaw, 0);
   else camera.rotation.set(pose.pitch, pose.yaw, 0);
+  // Zoom by the tangent, so "3.4 times" means 3.4 times larger on screen, and slow the mouse to match.
+  const zoom = watching === ME && me.alive ? 1 + (Math.max(1, weaponOf(me).zoom) - 1) * me.scope : 1;
+  const fov = (Math.atan(Math.tan((FOV * Math.PI) / 360) / zoom) * 360) / Math.PI;
+  if (Math.abs(fov - camera.fov) > 0.01) { camera.fov = fov; camera.updateProjectionMatrix(); }
+  input.zoom = 1 / zoom;
+  input.current = me.slot;
   camera.updateMatrixWorld();
 
   const animate = playing ? dt : 0;
   if (targets) for (const p of world.players) if (p.id) targets.update(p, poses[p.id].x, poses[p.id].y, poses[p.id].z, animate);
   fighters?.update(world, poses, me.team, watching, animate);
   if (flare.update(world, animate)) heard(world.match!.flare.x, world.match!.flare.z, () => sound.beep());
+  ground.update(world);
   arena.fences.visible = world.match?.phase === 'prep';
   if (playing) {
     effects.update(dt);
@@ -410,7 +471,7 @@ function frame(now: number): void {
 
   renderer.clear();
   renderer.render(scene, camera);
-  if (me.alive) { renderer.clearDepth(); renderer.render(gun.scene, gun.camera); }
+  if (me.alive && me.scope < 0.6) { renderer.clearDepth(); renderer.render(gun.scene, gun.camera); }
   if (playing) watchFps(real);
 }
 

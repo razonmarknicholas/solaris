@@ -1,8 +1,9 @@
 // Rounds, sides, the flare (this game's bomb) and who won.
-import { BODY, MATCH, TICK, WEAPONS } from './rules.ts';
+import { BODY, MATCH, MONEY, TICK } from './rules.ts';
 import { letterAt } from './map.ts';
 import type { GameMap } from './map.ts';
-import { makePlayer, random } from './state.ts';
+import { botsBuy, dropGun, earn, strip } from './shop.ts';
+import { makePlayer, random, refill } from './state.ts';
 import type { GameEvent, Match, Player, Reason, World } from './state.ts';
 import { newMind, planRound } from './bots.ts';
 
@@ -13,7 +14,7 @@ export function createMatch(map: GameMap, opts: { seed: number; skill: number; h
   const match: Match = {
     phase: 'prep', timeLeft: 0, round: 0, score: [0, 0], attackers: 0,
     flare: { state: 'carried', carrier: -1, x: 0, z: 0, site: 'A' },
-    winner: -1, reason: 'time', plan: { site: 'A', go: 0 }, alert: null, skill: opts.skill, rng: opts.seed >>> 0,
+    winner: -1, reason: 'time', losses: [0, 0], drops: [], plan: { site: 'A', go: 0 }, alert: null, skill: opts.skill, rng: opts.seed >>> 0,
   };
   const players: Player[] = [];
   for (let id = 0; id < MATCH.teamSize * 2; id++) {
@@ -40,14 +41,19 @@ function startRound(world: World, events: GameEvent[]): void {
   const m = world.match!;
   m.round++;
   if (m.round === MATCH.half + 1) m.attackers = 1 - m.attackers;
-  m.phase = 'prep'; m.timeLeft = MATCH.prep; m.winner = -1; m.alert = null;
+  m.phase = 'prep'; m.timeLeft = MATCH.prep; m.winner = -1; m.alert = null; m.drops = [];
+  const reset = m.round === 1 || m.round === MATCH.half + 1, decider = m.round === MATCH.half * 2 + 1;
+  if (reset || decider) m.losses = [0, 0];
   const seats = [0, 0];
   for (const p of world.players) {
     const attack = isAttacker(world, p);
+    if (reset || decider) { strip(p); p.credits = decider ? MONEY.decider : MONEY.start; }
+    p.receipt = { gun: null, shield: null };
+    refill(p);
     const spot = (attack ? world.map.attackSpawns : world.map.defendSpawns)[seats[p.team]++];
     Object.assign(p, {
       x: spot.x, y: 0, z: spot.z, vx: 0, vy: 0, vz: 0, yaw: attack ? 0 : Math.PI, pitch: 0, grounded: true, crouch: 0,
-      hp: p.maxHp, alive: true, slot: 0, ammo: WEAPONS.map((w) => w.mag), cooldown: 0, reloading: 0, equipping: 0,
+      hp: p.maxHp, alive: true, slot: p.guns[0] < 0 ? 1 : 0, scope: 0, cooldown: 0, reloading: 0, equipping: 0,
       heat: 0, using: 0, mind: p.kind === 'bot' ? newMind(attack ? 0 : Math.PI) : null,
     });
   }
@@ -56,13 +62,16 @@ function startRound(world: World, events: GameEvent[]): void {
   const carrier = team.find((p) => p.kind === 'human') ?? team[Math.floor(random(m) * team.length)];
   m.flare = { state: 'carried', carrier: carrier.id, x: carrier.x, z: carrier.z, site: 'A' };
   planRound(world);
+  botsBuy(world, 0); botsBuy(world, 1);
   events.push({ type: 'round', by: -1 });
 }
 
 function endRound(world: World, winner: number, reason: Reason, events: GameEvent[]): void {
   const m = world.match!;
   m.phase = 'ended'; m.timeLeft = MATCH.after; m.winner = winner; m.reason = reason; m.score[winner]++;
-  for (const p of world.players) p.using = 0;
+  const lost = 1 - winner, pay = MONEY.loss[Math.min(m.losses[lost], MONEY.loss.length - 1)];
+  m.losses[winner] = 0; m.losses[lost]++;
+  for (const p of world.players) { p.using = 0; earn(p, p.team === winner ? MONEY.win : pay); }
   events.push({ type: 'round-end', by: -1, winner, reason });
 }
 
@@ -85,6 +94,7 @@ export function runUse(world: World, p: Player, held: boolean, events: GameEvent
     p.using = 0;
     m.flare = { state: 'planted', carrier: -1, x: p.x, z: p.z, site: letterAt(world.map, p.x, p.z) as 'A' | 'B' };
     m.phase = 'planted'; m.timeLeft = MATCH.fuse;
+    for (const o of world.players) if (o.team === p.team) earn(o, MONEY.plant);
     events.push({ type: 'planted', by: p.id });
   } else if (action === 'defuse' && p.using >= MATCH.defuse) {
     m.flare.state = 'defused';
@@ -96,8 +106,11 @@ export function runUse(world: World, p: Player, held: boolean, events: GameEvent
 /** Bookkeeping when a player dies. */
 export function fell(world: World, p: Player, events: GameEvent[]): void {
   p.deaths++; p.using = 0;
-  const f = world.match?.flare;
-  if (f?.state === 'carried' && f.carrier === p.id) {
+  if (!world.match) return;
+  dropGun(world, p, 0, events);
+  strip(p);
+  const f = world.match.flare;
+  if (f.state === 'carried' && f.carrier === p.id) {
     f.state = 'dropped'; f.carrier = -1; f.x = p.x; f.z = p.z;
     events.push({ type: 'drop', by: p.id });
   }
@@ -107,6 +120,7 @@ export function runMatch(world: World, events: GameEvent[]): void {
   const m = world.match!, f = m.flare;
   if (m.phase === 'over') return;
   m.timeLeft -= TICK;
+  for (const d of m.drops) d.wait -= TICK;
 
   if (f.state === 'carried') { const c = world.players[f.carrier]; f.x = c.x; f.z = c.z; }
   if (f.state === 'dropped') {
@@ -129,7 +143,7 @@ export function runMatch(world: World, events: GameEvent[]): void {
       f.state = 'exploded';
       events.push({ type: 'exploded', by: -1, x: f.x, z: f.z });
       for (const p of world.players) {
-        if (p.alive && Math.hypot(p.x - f.x, p.z - f.z) < MATCH.blastRadius) { p.alive = false; p.hp = 0; p.deaths++; }
+        if (p.alive && Math.hypot(p.x - f.x, p.z - f.z) < MATCH.blastRadius) { p.alive = false; p.hp = 0; fell(world, p, events); }
       }
       endRound(world, m.attackers, 'exploded', events);
     }

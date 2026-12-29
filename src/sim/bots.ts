@@ -59,15 +59,21 @@ function holds(map: GameMap, s: Site): number[] {
   return [...d.keys()].filter((c) => d[c] >= 0 && d[c] <= 5);
 }
 
+const WING = 2, LATE = 8;
+
 export function planRound(world: World): void {
   const m = world.match!, map = world.map, pick = <T>(list: readonly T[]): T => list[Math.floor(random(m) * list.length)];
   m.plan = { site: random(m) < 0.5 ? 'A' : 'B', go: MATCH.round - 14 - random(m) * 12 };
   const posts: (Site | 'mid')[] = ['A', 'B', 'mid', 'A', 'B'];
-  let seat = 0;
+  let seat = 0, wing = 0;
+  const quiet = m.plan.site === 'A' ? map.lanes.B : map.lanes.A;
   for (const p of world.players) {
     if (!p.mind) { if (!isAttacker(world, p)) seat++; continue; }
     if (isAttacker(world, p)) {
-      p.mind.via = pick(map.lanes[m.plan.site]);
+      // The main group takes the site; the wing threatens the other side first and arrives late.
+      const lurks = m.flare.carrier !== p.id && wing < WING && p.id % MATCH.teamSize >= 2;
+      if (lurks) wing++;
+      p.mind.via = pick(lurks ? quiet : map.lanes[m.plan.site]);
       p.mind.goal = pick(m.flare.carrier === p.id ? siteCells(map, m.plan.site) : holds(map, m.plan.site));
     } else {
       const post = posts[seat++];
@@ -144,7 +150,7 @@ function destination(world: World, p: Player, mind: Mind): { cell: number; x?: n
         mind.goal = cells[Math.floor(random(p) * cells.length)];
       }
       if (mind.via >= 0) { // leave in a loose line, not as one block
-        if (m.timeLeft < m.plan.go - (p.id % MATCH.teamSize) * 2.5) mind.via = -1;
+        if (m.timeLeft < m.plan.go - (p.id % MATCH.teamSize) * 2.5 - (world.map.lanes[m.plan.site].includes(mind.via) ? 0 : LATE)) mind.via = -1;
         else return { cell: mind.via };
       }
     }
@@ -186,6 +192,7 @@ export function think(world: World, p: Player): Command {
   const w = weaponOf(p);
 
   if (mind.foe >= 0) {
+    const close = w.id === 'shotgun';
     const o = world.players[mind.foe], dx = o.x - p.x, dz = o.z - p.z, dist = Math.hypot(dx, dz);
     if ((mind.errLeft -= TICK) <= 0) {
       // Aim settles the longer the bot has been tracking.
@@ -198,11 +205,13 @@ export function think(world: World, p: Player): Command {
     wantPitch = Math.atan2(y - (p.y + eyeHeight(p)), dist) + mind.errY;
     const onTarget = Math.abs(wrap(wantYaw - mind.yaw)) < 3 * DEG && Math.abs(wantPitch - mind.pitch) < 3 * DEG;
     mind.pause -= TICK;
-    if (mind.visible && mind.seenFor > skill.react * (mind.settled > 1 ? 0.5 : 1) && mind.pause <= 0) {
+    cmd.aim = w.zoom > 0;
+    if (close && mind.visible && dist > 9) { wx = dx; wz = dz; } // a shotgun has to get near first
+    else if (mind.visible && mind.seenFor > skill.react * (mind.settled > 1 ? 0.5 : 1) && mind.pause <= 0) {
       // Stand still to shoot, in short bursts, and sidestep between them.
       const still = Math.hypot(p.vx, p.vz) < MOVE.runSpeed * 0.3;
       if (!still) { wx = -p.vx; wz = -p.vz; }
-      cmd.fire = onTarget && still && p.reloading <= 0;
+      cmd.fire = onTarget && still && p.reloading <= 0 && (w.auto || !p.fireHeld) && (!w.zoom || p.scope === 1);
       if (cmd.fire && p.cooldown <= 0 && ++mind.burst >= (dist > 18 ? 3 : 6)) {
         mind.burst = 0; mind.pause = 0.3 + random(p) * 0.25; mind.strafe = random(p) < 0.5 ? -1 : 1;
       }

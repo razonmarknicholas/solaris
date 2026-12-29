@@ -2,9 +2,9 @@
 
 Isang orihinal na 5v5 tactical shooter para sa PC browser at phone. Three.js + TypeScript.
 
-**Alam na kulang:** sa laban ng bots, 61–67% ang panalo ng umaatake (`npm run balance`). Babalansehin sa step 5 at 6.
+**Alam na kulang:** sa laban ng bots, 47% (Easy) hanggang 66% (Hard) ang panalo ng umaatake (`npm run balance`). Babalansehin sa step 6 kasama ng totoong playtest.
 
-**Ngayon:** 5v5 laban sa bots sa mapang Aphelion, at practice range. May rounds, flare (ang bomba ng larong ito) na itinatanim at dini-defuse, palit ng panig pagkatapos ng round 6, minimap, scoreboard at panonood sa kakampi kapag patay. Wala pang bilihan, agents, o online.
+**Ngayon:** 5v5 laban sa bots sa mapang Aphelion, at practice range. May rounds, flare (ang bomba ng larong ito) na itinatanim at dini-defuse, palit ng panig pagkatapos ng round 6, minimap, scoreboard at panonood sa kakampi kapag patay. May credits, shield, limang baril, bilihan, at baril na naiiwan sa sahig. Wala pang agents o online.
 
 ## Commands
 
@@ -53,7 +53,7 @@ Hindi nito mapipigilan ang aimbot: totoong pindot at tingin pa rin ang ipinapada
 - [x] 2. Shooting
 - [ ] 3. Dedicated game server: prediction, interpolation, lag compensation (itinabi muna; kailangan bago ang online)
 - [x] 4. Rounds: 5v5, plant/defuse, palit ng panig
-- [ ] 5. Pera at bilihan
+- [x] 5. Pera at bilihan
 - [ ] 6. Unang totoong mapa (gray-box na Aphelion ang nandito na, kailangan pa ng playtest)
 - [ ] 7. Agents, 4 muna
 - [ ] 8. Bots (may basic na; susunod ang paggamit ng skills at pagbili)

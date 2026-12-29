@@ -64,20 +64,26 @@ export class Sound {
     o.start(t); o.stop(t + len);
   }
 
-  shot(slot: number): void {
+  /** `weapon` is an index into WEAPONS. */
+  shot(weapon: number): void {
     const j = 0.94 + Math.random() * 0.12;
-    if (slot === 0) {
-      this.hiss('highpass', 5200, 3000, 0.014, 0.9);
-      this.hiss('lowpass', 4200 * j, 420, 0.13, 1.1);
-      this.tone('triangle', 170 * j, 46, 0.12, 0.95);
-      this.hiss('bandpass', 900, 260, 0.42, 0.16, 0.03);
-    } else {
-      this.hiss('highpass', 6000, 3600, 0.012, 0.8);
-      this.hiss('bandpass', 2300 * j, 600, 0.1, 1.3);
-      this.tone('triangle', 230 * j, 70, 0.09, 0.7);
-      this.hiss('bandpass', 1300, 380, 0.3, 0.1, 0.03);
-    }
+    // [click, body filter, body from, to, length, gain, weight from, to, length, gain, tail length, gain]
+    const [click, type, f0, f1, bl, bg, w0, w1, wl, wg, tl, tg] = ([
+      [0.9, 'lowpass', 4200, 420, 0.13, 1.1, 170, 46, 0.12, 0.95, 0.42, 0.16],
+      [0.8, 'bandpass', 2300, 600, 0.1, 1.3, 230, 70, 0.09, 0.7, 0.3, 0.1],
+      [0.7, 'bandpass', 3100, 900, 0.07, 1.1, 260, 90, 0.06, 0.5, 0.22, 0.08],
+      [1, 'lowpass', 2600, 180, 0.24, 1.6, 120, 34, 0.22, 1.3, 0.6, 0.24],
+      [1.2, 'lowpass', 6000, 260, 0.26, 1.6, 140, 30, 0.3, 1.4, 1.2, 0.3],
+    ] as const)[weapon];
+    this.hiss('highpass', 5600, 3200, 0.013, click);
+    this.hiss(type, f0 * j, f1, bl, bg);
+    this.tone('triangle', w0 * j, w1, wl, wg);
+    this.hiss('bandpass', 1000, 280, tl, tg, 0.03);
   }
+
+  buy(): void { this.click(0, 0.5); this.tone('triangle', 660, 660, 0.12, 0.2, 0.04); this.tone('triangle', 990, 990, 0.16, 0.16, 0.1); }
+  sell(): void { this.click(0, 0.4); this.tone('triangle', 520, 440, 0.14, 0.18, 0.03); }
+  refuse(): void { this.tone('square', 170, 150, 0.12, 0.12); }
 
   hit(head: boolean): void {
     if (head) { this.tone('sine', 1900, 1750, 0.16, 0.4); this.tone('sine', 2850, 2700, 0.1, 0.2); } else this.tone('square', 520, 300, 0.05, 0.13);
