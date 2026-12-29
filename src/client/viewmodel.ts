@@ -6,6 +6,7 @@ import type { GameMap } from '../sim/map.ts';
 import type { Player } from '../sim/world.ts';
 import type { Skill } from '../sim/agents.ts';
 import { HOLDS, KIND, Probe, modelMaterial, part, personMaterial } from './models.ts';
+import { Particles, RING, STAR, STREAK } from './particles.ts';
 
 interface Gun { root: THREE.Group; mag: THREE.Object3D; slide: THREE.Object3D }
 
@@ -41,6 +42,12 @@ export class ViewModel {
   private worn = -1; private mat = modelMaterial('#1f9195', GLOW[0], true); private probe = new Probe();
   private casting = 0; private spark: THREE.Mesh<THREE.BufferGeometry, THREE.MeshBasicMaterial>;
   private rig = new THREE.Group(); private halo: THREE.Sprite;
+  /** Sparks and glows in front of the camera, in the same space as the hands. */
+  readonly glow = new Particles(420);
+  private items = new Map<string, THREE.Object3D>(); private kind = ''; private released = true;
+  private hand = new THREE.Vector3(); private lastHand = new THREE.Vector3();
+  /** How far the view itself rocks with a throw, for the main camera: pitch and roll. */
+  readonly kick = { x: 0, z: 0 }; private kickX = new Spring(120, 14); private kickZ = new Spring(120, 14);
   private flash: THREE.Mesh<THREE.PlaneGeometry, THREE.MeshBasicMaterial>;
   private back = new Spring(420, 26); private rise = new Spring(300, 20); private roll = new Spring(260, 18);
   private swayX = new Spring(160, 20); private swayY = new Spring(160, 20); private dip = new Spring(170, 17);
@@ -59,8 +66,10 @@ export class ViewModel {
     this.left.scale.x = -1;
     this.spark = new THREE.Mesh(new THREE.IcosahedronGeometry(0.014, 2), new THREE.MeshBasicMaterial());
     this.halo = new THREE.Sprite(new THREE.SpriteMaterial({ map: haloTexture(), blending: THREE.AdditiveBlending, depthWrite: false, transparent: true }));
-    this.halo.scale.setScalar(0.12); this.spark.add(this.halo);
+    this.halo.scale.setScalar(0.17); this.spark.add(this.halo);
+    this.spark.material.visible = false; // the held model and its glow are drawn instead
     this.rig.add(this.spark);
+    this.scene.add(this.glow.mesh);
     this.guns.forEach((g) => this.rig.add(g.root));
     this.rig.add(this.left, this.right);
     this.flash = new THREE.Mesh(new THREE.PlaneGeometry(0.24, 0.24), new THREE.MeshBasicMaterial({ map: flashTexture(), transparent: true, blending: THREE.AdditiveBlending, depthWrite: false }));
@@ -96,7 +105,10 @@ export class ViewModel {
 
   /** A skill leaves the hand: thrown, pushed out, swept along the ground, or pressed to the chest. */
   cast(skill: Skill): void {
-    this.casting = CAST; this.castAim = skill.aim; this.inspecting = 0;
+    this.casting = CAST; this.castAim = skill.aim; this.inspecting = 0; this.released = false; this.show(skill.kind);
+    if (skill.aim === 'throw') { this.kickX.velocity += 1.2; this.kickZ.velocity -= 1.6; }
+    else if (skill.aim === 'spot') this.kickX.velocity -= 0.8;
+    else if (skill.aim === 'now') this.kickX.velocity += 0.9;
     this.tint(skill);
   }
 
@@ -115,6 +127,51 @@ export class ViewModel {
   private eject(delay: number): void {
     const c = this.shells[this.nextShell++ % SHELLS];
     c.age = -delay; c.from = true;
+  }
+
+  /** The thing in the hand for each skill, built the first time it is needed. */
+  private show(kind: string): void {
+    if (this.kind === kind) return;
+    this.kind = kind;
+    for (const [k, o] of this.items) o.visible = k === kind;
+    if (!this.items.has(kind)) { const o = item(kind); this.items.set(kind, o); this.spark.add(o); }
+    this.items.get(kind)!.visible = true;
+  }
+
+  private spin(dt: number): void {
+    const o = this.items.get(this.kind);
+    if (!o) return;
+    o.rotation.y += dt * (this.kind === 'shock' ? 7 : 2.5);
+    if (this.kind === 'flash' || this.kind === 'sunfall') o.rotation.z += dt * 1.5;
+    o.children.forEach((ch, i) => { if (ch.userData.orbit) { ch.rotation.x += dt * (2 + i); ch.rotation.z += dt * (1.3 + i * 0.7); } });
+  }
+
+  /** Sparks around the held skill, so you can tell what is in your hand. */
+  private aura(dt: number, glow: number): void {
+    const g = this.glow, h = this.hand, c = ORB[this.kind] ?? '#fff', rate = (n: number) => Math.random() < n * dt;
+    const r = () => (Math.random() - 0.5) * 0.06;
+    if (rate(40 * glow)) g.emit({ x: h.x + r(), y: h.y + r(), z: h.z + r(), vx: r() * 4, vy: 0.08 + Math.random() * 0.1, vz: r() * 4, life: 0.5, size: 0.012, grow: 0.3, color: c, drag: 1 });
+    if (this.kind === 'fire' && rate(30)) g.emit({ x: h.x + r() * 0.6, y: h.y + 0.02, z: h.z + r() * 0.6, vy: 0.22, life: 0.4, size: 0.03, grow: 0.2, color: '#ff8a2a' });
+    if (this.kind === 'shock' && rate(25)) g.emit({ x: h.x + r(), y: h.y + r(), z: h.z + r(), life: 0.08, size: 0.05, color: '#d8ccff', shape: STAR, spin: 20 });
+    if (this.kind === 'sunfall' && rate(25)) g.emit({ x: h.x + r() * 0.8, y: h.y, z: h.z + r() * 0.8, vy: 0.35, life: 0.45, size: 0.04, color: '#ffd27a', shape: STREAK });
+    if (this.kind === 'radar' && rate(2.5)) g.emit({ x: h.x, y: h.y, z: h.z, life: 0.6, size: 0.04, grow: 3, color: '#59e0d8', shape: RING });
+    if (this.kind === 'smoke' && rate(14)) g.emit({ x: h.x + r(), y: h.y + r(), z: h.z + r(), vy: 0.05, life: 0.9, size: 0.035, grow: 2.2, color: '#8a74d8', alpha: 0.5 });
+    if (this.kind === 'barrier' && rate(14)) g.emit({ x: h.x + r(), y: h.y + r(), z: h.z + r(), vy: 0.1, life: 0.5, size: 0.02, color: '#9ff5ee', shape: STAR });
+  }
+
+  /** The moment the skill leaves the hand: a flare, sparks, and streaks in the direction it goes. */
+  private release(): void {
+    const g = this.glow, h = this.hand, c = ORB[this.kind] ?? '#fff';
+    g.emit({ x: h.x, y: h.y, z: h.z, life: 0.22, size: 0.16, grow: 2.2, color: c, shape: STAR, spin: 4 });
+    g.emit({ x: h.x, y: h.y, z: h.z, life: 0.3, size: 0.12, grow: 2.5, color: '#fff', alpha: 0.5 });
+    const ahead = this.castAim === 'throw' || this.castAim === 'spot' ? -1.6 : 0;
+    for (let i = 0; i < 26; i++) {
+      const vx = (Math.random() - 0.5) * 1.2, vy = (Math.random() - 0.3) * 1.2, vz = (Math.random() - 0.5) * 1.2 + ahead;
+      g.emit({ x: h.x, y: h.y, z: h.z, vx, vy, vz, life: 0.35 + Math.random() * 0.2, size: 0.012 + Math.random() * 0.012, grow: 0.3, color: c, drag: 3 });
+    }
+    if (ahead) for (let i = 0; i < 6; i++) g.emit({ x: h.x + (Math.random() - 0.5) * 0.04, y: h.y + (Math.random() - 0.5) * 0.04, z: h.z, vz: -3 - Math.random() * 2, life: 0.2, size: 0.09, color: c, alpha: 0.8, shape: STREAK, drag: 2 });
+    if (this.castAim === 'now') g.emit({ x: h.x, y: h.y, z: h.z, life: 0.45, size: 0.1, grow: 4, color: c, shape: RING });
+    if (this.castAim === 'wall') for (let i = 0; i < 20; i++) g.emit({ x: h.x + (Math.random() - 0.5) * 0.3, y: h.y - 0.05, z: h.z - 0.1, vx: 0.6 + Math.random() * 0.5, vy: Math.random() * 0.3, vz: -0.4, life: 0.5, size: 0.02, color: '#9ff5ee', drag: 2 });
   }
 
   /** Match the sun and sky around the player, and the way they look. */
@@ -236,9 +293,18 @@ export class ViewModel {
     // Undo the gun's own turn so the hand keeps its pose while the gun drops away.
     const off = Math.min(1, k + (c > 0 ? 1 : 0));
     this.left.rotation.x += ox - this.rig.rotation.x * off; this.left.rotation.z += oz - this.rig.rotation.z * off; this.left.rotation.y -= this.rig.rotation.y * off;
-    this.spark.visible = glow > 0.05;
-    this.spark.position.copy(this.left.position).add(SPARK); this.spark.rotation.y += dt * 9; this.spark.rotation.x += dt * 5;
-    this.spark.scale.setScalar(Math.max(0.01, glow * (1 + Math.sin(this.clock * 12) * 0.08)));
+    this.spark.visible = glow > 0.05 && !(this.released && c > 0 && this.castAim !== 'now');
+    this.spark.position.copy(this.left.position).add(SPARK);
+    this.spark.scale.setScalar(Math.max(0.01, Math.min(1.3, glow) * (1 + Math.sin(this.clock * 12) * 0.05)));
+    this.spin(dt);
+    // Where the hand is, in the camera's space, for the sparks.
+    this.rig.updateMatrix();
+    this.lastHand.copy(this.hand); this.hand.copy(this.spark.position).applyMatrix4(this.rig.matrix);
+    if (this.spark.visible) this.aura(dt, glow);
+    const at = { throw: 0.45, spot: 0.32, wall: 0.4, now: 0.38 }[this.castAim];
+    if (c > at && !this.released) { this.released = true; this.release(); }
+    this.kick.x = this.kickX.step(dt) * 0.02; this.kick.z = this.kickZ.step(dt) * 0.02;
+    this.glow.update(dt);
 
     this.flashLeft -= dt;
     this.flash.visible = this.flashLeft > 0;
@@ -298,4 +364,56 @@ function flashTexture(): THREE.Texture {
   const t = new THREE.CanvasTexture(c);
   t.colorSpace = THREE.SRGBColorSpace;
   return t;
+}
+
+/** A small model of each skill, held in the palm. Everything glows; nothing needs light. */
+function item(kind: string): THREE.Object3D {
+  const g = new THREE.Group(), c = ORB[kind] ?? '#fff';
+  const lit = (color: string, opacity = 1) => new THREE.MeshBasicMaterial({ color, transparent: opacity < 1, opacity, blending: opacity < 1 ? THREE.AdditiveBlending : THREE.NormalBlending, depthWrite: opacity >= 1 });
+  const ring = (r: number, color: string, o = 0.9) => { const m = new THREE.Mesh(new THREE.TorusGeometry(r, r * 0.07, 6, 32), lit(color, o)); m.userData.orbit = true; return m; };
+  const dark = new THREE.MeshStandardMaterial({ color: '#2a2a33', metalness: 0.7, roughness: 0.35 });
+  switch (kind) {
+    case 'flash': {
+      const core = new THREE.Mesh(new THREE.IcosahedronGeometry(0.016, 2), lit('#fffaf0'));
+      const spikes = new THREE.Mesh(new THREE.OctahedronGeometry(0.03, 0), lit('#ffe6a8', 0.6)); spikes.scale.set(1, 0.25, 1);
+      g.add(core, spikes, ring(0.026, '#fff3d0', 0.7));
+      break;
+    }
+    case 'fire': {
+      const can = new THREE.Mesh(new THREE.CylinderGeometry(0.014, 0.016, 0.05, 12), dark);
+      const band = new THREE.Mesh(new THREE.CylinderGeometry(0.0165, 0.0165, 0.012, 12), lit('#ff7a35'));
+      const cap = new THREE.Mesh(new THREE.SphereGeometry(0.011, 10, 8), lit('#ffd090'));
+      cap.position.y = 0.028; g.add(can, band, cap); g.rotation.z = 0.5;
+      break;
+    }
+    case 'radar': {
+      const puck = new THREE.Mesh(new THREE.CylinderGeometry(0.022, 0.026, 0.012, 20), dark);
+      const eye = new THREE.Mesh(new THREE.CircleGeometry(0.012, 20).rotateX(-Math.PI / 2), lit('#59e0d8')); eye.position.y = 0.0065;
+      g.add(puck, eye, ring(0.03, '#59e0d8', 0.6));
+      break;
+    }
+    case 'shock': {
+      g.add(new THREE.Mesh(new THREE.IcosahedronGeometry(0.017, 1), lit('#cbb8ff')), ring(0.024, '#b69cff'), ring(0.028, '#e0d4ff', 0.6));
+      break;
+    }
+    case 'smoke': {
+      g.add(new THREE.Mesh(new THREE.SphereGeometry(0.02, 16, 12), lit('#6a54d0')), new THREE.Mesh(new THREE.SphereGeometry(0.03, 16, 12), lit('#9c86ff', 0.35)), ring(0.03, '#cfc2ff', 0.7));
+      break;
+    }
+    case 'sunfall': {
+      const sun = new THREE.Mesh(new THREE.IcosahedronGeometry(0.015, 2), lit('#fff0c0'));
+      g.add(sun, ring(0.025, '#ffc861'), ring(0.032, '#ffb347', 0.5));
+      break;
+    }
+    case 'barrier': {
+      const tile = new THREE.Mesh(new THREE.CylinderGeometry(0.026, 0.026, 0.006, 6), lit('#4fd0cb'));
+      const edge = new THREE.Mesh(new THREE.CylinderGeometry(0.031, 0.031, 0.003, 6), lit('#bffaf5', 0.6));
+      tile.rotation.x = edge.rotation.x = 1.2; g.add(tile, edge);
+      break;
+    }
+    default:
+      g.add(new THREE.Mesh(new THREE.IcosahedronGeometry(0.014, 2), lit(c)));
+  }
+  g.scale.setScalar(1.6);
+  return g;
 }

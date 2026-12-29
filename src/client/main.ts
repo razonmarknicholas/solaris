@@ -70,6 +70,7 @@ for (const b of document.querySelectorAll<HTMLElement>('#pad button[data-act]'))
   const act = b.dataset.act!;
   if (!/^skill/.test(act)) b.innerHTML = padIcon(act === 'shop' ? 'shop' : act) + (act === 'use' || act === 'shop' ? `<span>${act === 'use' ? 'Use' : 'Buy'}</span>` : '');
 }
+const SKILL_TINT: Partial<Record<string, string>> = { dash: '#ffb070', flash: '#fff3d0', overdrive: '#ff8a2a', smoke: '#9c86ff', fire: '#ff7a35', eclipse: '#7f6bff', mend: '#7ff0b0', barrier: '#4fd0cb', revive: '#ffe08a', radar: '#59e0d8', shock: '#b69cff', sunfall: '#ffc861' };
 const effects = new Effects(), gun = new ViewModel(), sound = new Sound(), input = new Input(stage), flare = new Flare(), ground = new GroundGuns(), fx = new SkillFx(), minimap = new Minimap($<HTMLCanvasElement>('map'));
 const shadows = new Shadows();
 const sunLight = new THREE.DirectionalLight('#ffd9b0', 2.2);
@@ -177,7 +178,7 @@ addEventListener('resize', () => { resized = true; });
 function applySettings(): void {
   input.sensitivity = settings.sensitivity;
   sound.setVolume(settings.volume);
-  effects.density = QUALITY[settings.quality].density;
+  effects.density = fx.glow.density = QUALITY[settings.quality].density;
   $('sens-out').textContent = settings.sensitivity.toFixed(2);
   $('vol-out').textContent = `${Math.round(settings.volume * 100)}%`;
   scale = 1; fpsBefore = 0; resized = true;
@@ -383,7 +384,7 @@ function hud(dt: number): void {
   const v = world.players[watching];
   const blind = v.alive ? Math.min(1, v.blind / 0.8).toFixed(2) : '0';
   if (shown.get('blind') !== blind) { shown.set('blind', blind); $('blind').style.opacity = blind; }
-  toggle('hud', 'stun', v.alive && v.stun > 0); toggle('hud', 'rush', v.alive && v.rush > 0); toggle('hud', 'mending', v.alive && v.regen > 0);
+  toggle('hud', 'stun', v.alive && v.stun > 0); toggle('stage', 'stun', v.alive && v.stun > 0); toggle('hud', 'rush', v.alive && v.rush > 0); toggle('hud', 'mending', v.alive && v.regen > 0);
   noticeLeft -= dt;
   const skillTip = noticeLeft > 0 ? notice : !input.armed ? '' : input.touch ? `Fire uses ${skillOf(me, input.armed).name}, tap it again to cancel` : `Click to use ${skillOf(me, input.armed).name}, right click to cancel`;
   drawShop();
@@ -523,13 +524,24 @@ function handle(e: Heard, predicted = false): void {
       return;
     case 'cast': {
       const p = world.players[e.by];
+      fx.cast(e.kind, p.x, p.y, p.z, p.yaw, e.by === watching);
+      if (e.by === watching) {
+        const tint = SKILL_TINT[e.kind] ?? '#ffffff';
+        $('castfx').style.setProperty('--c', `${tint}aa`); replay($('castfx'), 'on');
+        if (e.kind === 'dash') replay($('speed'), 'on');
+        if (e.slot === 3) {
+          const u = $('ultfx'), s = AGENTS[p.agent].skills[2];
+          u.style.setProperty('--c', `${tint}cc`); u.querySelector('b')!.textContent = s.name.toUpperCase(); u.querySelector('small')!.textContent = AGENTS[p.agent].name;
+          replay(u, 'on');
+        }
+      }
       if (e.by === ME) { sound.skill(e.kind); const s = AGENTS[p.agent].skills.find((k) => k.kind === e.kind); if (s) gun.cast(s); } else heard(e.ox ?? p.x, e.oz ?? p.z, () => sound.skill(e.kind));
       if (e.kind === 'eclipse' && p.team !== me.team) announce('Eclipse', 'You can only see a few metres', 'bad');
       return;
     }
     case 'burst': fx.burst(e.kind, e.x, e.y, e.z); heard(e.x, e.z, () => sound.burst(e.kind)); return;
-    case 'broken': heard(e.x, e.z, () => sound.shatter()); return;
-    case 'revived': if (e.by === ME) { input.face(me.yaw); announce('Back on your feet', 'A teammate revived you', 'good'); } return;
+    case 'broken': fx.shatter(world, e.x, e.z); heard(e.x, e.z, () => sound.shatter()); return;
+    case 'revived': fx.burst('revive', world.players[e.by].x, world.players[e.by].y, world.players[e.by].z); if (e.by === ME) { input.face(me.yaw); announce('Back on your feet', 'A teammate revived you', 'good'); } return;
     case 'gun-taken': return;
     case 'pickup': if (e.by === ME) { sound.equip(); announce('You have the flare', 'Plant it at A or B'); } return;
   }
@@ -675,7 +687,7 @@ function frame(now: number): void {
   const y = pose.y + (v.alive ? mix(eyes[watching], eyeHeight(v)) : 0.35);
   eyeY = Math.abs(y - eyeY) > 1.5 ? y : eyeY + (y - eyeY) * Math.min(1, dt * (!v.alive ? 7 : v.grounded ? 22 : 60));
   camera.position.set(pose.x, eyeY, pose.z);
-  if (watching === ME) camera.rotation.set(input.pitch, input.yaw, 0);
+  if (watching === ME) camera.rotation.set(input.pitch + gun.kick.x, input.yaw, gun.kick.z);
   else camera.rotation.set(pose.pitch, pose.yaw, 0);
   // Zoom by the tangent, so "3.4 times" means 3.4 times larger on screen, and slow the mouse to match.
   const zoom = watching === ME && me.alive ? 1 + (Math.max(1, weaponOf(me).zoom) - 1) * me.scope : 1;
@@ -742,5 +754,5 @@ requestAnimationFrame(frame);
 
 if (location.search.includes('debug')) {
   console.log(`map baked in ${Math.round(bakeTime)} ms`);
-  Object.assign(window, { solaris: { get world() { return world; }, get net() { return net; }, get online() { return online; }, input, renderer, sound, gun, stats, MOVE, cellAt, get watching() { return watching; } } });
+  Object.assign(window, { solaris: { get world() { return world; }, get net() { return net; }, get online() { return online; }, input, renderer, sound, gun, fx, stats, MOVE, cellAt, get watching() { return watching; } } });
 }

@@ -7,9 +7,11 @@ import type { SkillKind } from '../sim/agents.ts';
 import { aimSpot, aimWall, fly, skillOf, thrown } from '../sim/skills.ts';
 import type { Field, Player, World } from '../sim/world.ts';
 import type { Pose } from './fighters.ts';
+import { Particles, RING, STAR, STREAK } from './particles.ts';
 
+const ORB: Partial<Record<SkillKind, string>> = { dash: '#ffb070', overdrive: '#ffb347', mend: '#7ff0b0', eclipse: '#7f6bff', revive: '#ffe08a' };
 const COLOUR: Partial<Record<SkillKind, string>> = { flash: '#fff3d0', fire: '#ff7a35', radar: '#59e0d8', shock: '#b69cff', sunfall: '#ffc861', smoke: '#9c86ff', barrier: '#4fd0cb' };
-const FLAMES = 30, EMBERS = 40, DOTS = 36, PULSES = 6, UP = new THREE.Vector3(0, 1, 0);
+const ARCS = 8, ARC_STEPS = 6, FLAMES = 30, EMBERS = 40, DOTS = 36, UP = new THREE.Vector3(0, 1, 0);
 const additive = (color: string, opacity: number) => new THREE.MeshBasicMaterial({ color, transparent: true, opacity, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide });
 
 const solid = (color: string, opacity: number) => new THREE.MeshBasicMaterial({ color, transparent: true, opacity, depthWrite: false, side: THREE.DoubleSide });
@@ -127,6 +129,19 @@ const mats = {
   beam: solid('#ffb347', 0.22), core: solid('#fff0c4', 0.85), thin: solid('#ffb347', 0.8),
   ring: solid('#ff8a2a', 0.95), radar: solid('#18a7a2', 0.75), ember: additive('#ffb055', 1), body: new THREE.MeshLambertMaterial({ color: '#f0e6d4' }),
 };
+const halos = new Map<string, THREE.SpriteMaterial>();
+let haloMap: THREE.Texture | null = null;
+const haloMat = (kind: SkillKind) => {
+  const c = COLOUR[kind] ?? '#fff';
+  if (!haloMap) {
+    const cv = document.createElement('canvas'); cv.width = cv.height = 64;
+    const x = cv.getContext('2d')!, r = x.createRadialGradient(32, 32, 0, 32, 32, 32);
+    r.addColorStop(0, '#ffff'); r.addColorStop(0.2, '#fffb'); r.addColorStop(0.55, '#fff3'); r.addColorStop(1, '#fff0');
+    x.fillStyle = r; x.fillRect(0, 0, 64, 64); haloMap = new THREE.CanvasTexture(cv);
+  }
+  if (!halos.has(c)) halos.set(c, new THREE.SpriteMaterial({ map: haloMap, color: c, blending: THREE.AdditiveBlending, depthWrite: false, transparent: true }));
+  return halos.get(c)!;
+};
 const balls = new Map<string, THREE.MeshBasicMaterial>();
 const ballMat = (kind: SkillKind) => {
   const c = COLOUR[kind] ?? '#fff';
@@ -140,8 +155,8 @@ const m4 = new THREE.Matrix4(), v3 = new THREE.Vector3(), quat = new THREE.Quate
 export class SkillFx {
   readonly group = new THREE.Group();
   private views = new Map<number, View>();
-  private pulses = Array.from({ length: PULSES }, () => ({ mesh: new THREE.Mesh(shapes.cloud, additive('#fff', 0)), age: 9, radius: 1, len: 0.5 }));
-  private nextPulse = 0;
+  readonly glow = new Particles(1400);
+  private bolt: THREE.LineSegments; private arcAt = new THREE.Vector3(); private arcR = 1; private arcLeft = 0;
   private marks: THREE.Sprite[] = [];
   private dots = new THREE.InstancedMesh(new THREE.SphereGeometry(0.035, 8, 6), new THREE.MeshBasicMaterial({ color: '#fff3d8' }), DOTS);
   private spot = new THREE.Mesh(shapes.ring, new THREE.MeshBasicMaterial({ color: '#fff3d8', transparent: true, opacity: 0.9, depthWrite: false, depthTest: false }));
@@ -157,19 +172,153 @@ export class SkillFx {
     this.dots.frustumCulled = false; this.dots.count = 0;
     this.spot.renderOrder = 5;
     this.spot.visible = this.ghost.visible = false;
-    for (const p of this.pulses) { p.mesh.visible = false; this.group.add(p.mesh); }
+    const bolt = new THREE.BufferGeometry();
+    bolt.setAttribute('position', new THREE.BufferAttribute(new Float32Array(ARCS * ARC_STEPS * 6), 3));
+    this.bolt = new THREE.LineSegments(bolt, new THREE.LineBasicMaterial({ color: '#e4dcff', transparent: true, blending: THREE.AdditiveBlending, depthWrite: false }));
+    this.bolt.frustumCulled = false; this.bolt.visible = false;
+    this.group.add(this.glow.mesh, this.bolt);
     this.group.add(this.dots, this.spot, this.ghost, ...this.murk);
   }
 
-  clear(): void { for (const v of this.views.values()) this.drop(v); this.views.clear(); }
+  clear(): void { for (const v of this.views.values()) this.drop(v); this.views.clear(); this.glow.clear(); this.arcLeft = 0; }
 
+  /** Where a skill goes off: each one has its own shape, so it can be told apart at a glance. */
   burst(kind: SkillKind, x: number, y: number, z: number): void {
-    const size: Partial<Record<SkillKind, [number, number]>> = { smoke: [SKILL.smoke.radius * 1.15, 0.45], flash: [2.2, 0.35], shock: [SKILL.shock.radius, 0.5], sunfall: [SKILL.sunfall.radius * 1.4, 0.6], fire: [1.6, 0.35] };
-    const s = size[kind];
-    if (!s) return;
-    const p = this.pulses[this.nextPulse++ % PULSES];
-    p.mesh.position.set(x, y + 0.3, z); p.age = 0; [p.radius, p.len] = s;
-    (p.mesh.material as THREE.MeshBasicMaterial).color.set(COLOUR[kind]!);
+    const g = this.glow, c = COLOUR[kind] ?? '#fff', y1 = y + 0.3;
+    switch (kind) {
+      case 'flash':
+        g.emit({ x, y: y1, z, life: 0.35, size: 7, grow: 1.6, color: '#fffaf0', shape: STAR, spin: 1 });
+        g.emit({ x, y: y1, z, life: 0.5, size: 12, grow: 1.2, color: '#ffe6a8', alpha: 0.5 });
+        g.spray(x, y1, z, 40, 12, { life: 0.4, size: 0.5, grow: 0.2, color: '#fff3d0', drag: 3, shape: STREAK });
+        break;
+      case 'shock':
+        g.emit({ x, y: y1, z, life: 0.45, size: 6, grow: 1.8, color: '#b69cff', shape: STAR, spin: 3 });
+        g.ring(x, y + 0.1, z, 36, 0.3, 11, { life: 0.5, size: 0.7, grow: 1.5, color: '#b69cff', drag: 4 });
+        g.spray(x, y1, z, 50, 9, { life: 0.6, size: 0.35, grow: 0.3, color: '#e0d4ff', drag: 3, shape: STREAK });
+        this.arcs(x, y1, z, SKILL.shock.radius, 0.5);
+        break;
+      case 'fire':
+        g.emit({ x, y: y1, z, life: 0.4, size: 5, grow: 1.5, color: '#ff8a2a', shape: STAR });
+        g.spray(x, y + 0.2, z, 45, 7, { life: 0.8, size: 0.25, grow: 0.3, color: '#ffb055', gravity: 9, drag: 1 }, 3);
+        g.ring(x, y + 0.08, z, 24, 0.4, 6, { life: 0.5, size: 1.1, grow: 1.6, color: '#ff6a20', alpha: 0.6, drag: 5 });
+        break;
+      case 'smoke':
+        g.ring(x, y + 0.3, z, 18, 0.5, 9, { life: 0.9, size: 2.4, grow: 2.2, color: '#7f6bff', alpha: 0.45, drag: 5, vy: 1.5 });
+        g.emit({ x, y: y1, z, life: 0.3, size: 4, grow: 2, color: '#d9ccff', shape: STAR });
+        break;
+      case 'radar':
+        g.emit({ x, y: y + 0.1, z, life: 0.6, size: 3, grow: 4, color: '#59e0d8', shape: RING });
+        g.spray(x, y + 0.1, z, 24, 4, { life: 0.7, size: 0.2, color: '#b8fff8', drag: 2 }, 4);
+        break;
+      case 'sunfall':
+        g.emit({ x, y: y + 0.4, z, life: 0.6, size: 10, grow: 1.4, color: '#ffd27a', shape: STAR, spin: 0.5 });
+        g.emit({ x, y: y + 0.1, z, life: 0.8, size: 4, grow: 5, color: '#ffb347', shape: RING });
+        g.ring(x, y + 0.1, z, 40, 1, 14, { life: 0.7, size: 1.4, grow: 1.8, color: '#ffb347', alpha: 0.6, drag: 4 });
+        g.spray(x, y + 0.3, z, 60, 9, { life: 1.1, size: 0.3, grow: 0.2, color: '#ffe2a0', gravity: 6, drag: 1 }, 5);
+        break;
+      case 'revive':
+        for (let i = 0; i < g.many(40); i++) g.emit({ x: x + (Math.random() - 0.5) * 1.2, y: y + Math.random() * 0.4, z: z + (Math.random() - 0.5) * 1.2, vy: 2 + Math.random() * 4, life: 1.4, size: 0.35, grow: 0.3, color: '#ffe08a' });
+        g.emit({ x, y: y + 1, z, life: 0.9, size: 5, grow: 1.4, color: '#ffe08a', shape: STAR });
+        g.emit({ x, y: y + 0.05, z, life: 1, size: 2, grow: 3, color: '#ffe08a', shape: RING });
+        break;
+      default:
+        g.spray(x, y1, z, 20, 5, { life: 0.5, size: 0.3, color: c, drag: 2 });
+    }
+  }
+
+  /** Someone uses a skill: a flare at their hand, and for some skills a wave or a gust around them. */
+  cast(kind: SkillKind, x: number, y: number, z: number, yaw: number, mine: boolean): void {
+    const g = this.glow, c = COLOUR[kind] ?? ORB[kind] ?? '#fff', hy = y + 1.25;
+    const hx = x - Math.sin(yaw) * 0.45 - Math.cos(yaw) * 0.2, hz = z - Math.cos(yaw) * 0.45 + Math.sin(yaw) * 0.2;
+    if (!mine) {
+      g.emit({ x: hx, y: hy, z: hz, life: 0.35, size: 1.4, grow: 1.6, color: c, shape: STAR, spin: 2 });
+      g.spray(hx, hy, hz, 14, 3, { life: 0.45, size: 0.15, color: c, drag: 3 });
+    }
+    if (kind === 'dash') {
+      g.ring(x, y + 0.1, z, 20, 0.4, 7, { life: 0.4, size: 0.9, grow: 1.8, color: '#ffd0a0', alpha: 0.5, drag: 6 });
+      for (let i = 0; i < g.many(16); i++) g.emit({ x: x + (Math.random() - 0.5) * 0.8, y: y + 0.3 + Math.random() * 1.4, z: z + (Math.random() - 0.5) * 0.8, vx: Math.sin(yaw) * 9, vz: Math.cos(yaw) * 9, life: 0.3, size: 0.8, color: '#ffe8cc', alpha: 0.7, shape: STREAK, drag: 4 });
+    }
+    if (kind === 'overdrive') {
+      g.emit({ x, y: y + 1, z, life: 0.6, size: 4, grow: 1.6, color: '#ffb347', shape: STAR });
+      g.ring(x, y + 0.1, z, 30, 0.5, 6, { life: 0.6, size: 1, grow: 1.6, color: '#ff8a2a', alpha: 0.7, drag: 4, vy: 2 });
+    }
+    if (kind === 'mend') for (let i = 0; i < g.many(24); i++) g.emit({ x: x + (Math.random() - 0.5), y: y + Math.random() * 1.6, z: z + (Math.random() - 0.5), vy: 1.5 + Math.random() * 2, life: 1, size: 0.3, color: '#7ff0b0' });
+    if (kind === 'eclipse') {
+      g.emit({ x, y: y + 1.2, z, life: 1, size: 6, grow: 3, color: '#7f6bff', shape: STAR, spin: -1 });
+      g.ring(x, y + 0.2, z, 60, 0.6, 22, { life: 1.4, size: 3, grow: 2, color: '#5b45d8', alpha: 0.55, drag: 1.2 });
+    }
+  }
+
+  /** A wall rising or breaking: sparks along its whole length. */
+  wall(f: Field, color: string, up = 5): void {
+    const g = this.glow;
+    for (let i = 0, k = g.many(50); i < k; i++) {
+      const t = Math.random();
+      g.emit({ x: f.ax + (f.bx - f.ax) * t, y: f.y + Math.random() * (up > 0 ? 0.3 : SKILL.barrier.height), z: f.az + (f.bz - f.az) * t, vx: (Math.random() - 0.5) * 2, vy: up * (0.4 + Math.random()), vz: (Math.random() - 0.5) * 2, life: 0.8, size: 0.25, grow: 0.3, color, gravity: up > 0 ? 0 : 9, drag: 1.5 });
+    }
+  }
+
+  /** Find a wall by where it stood, to break it. */
+  shatter(world: World, x: number, z: number): void {
+    const v = [...this.views.values()].find((w) => w.parts.slab && Math.hypot(w.group.position.x - x, w.group.position.z - z) < 0.5);
+    const f = world.fields.find((q) => q.kind === 'barrier' && Math.hypot(q.x - x, q.z - z) < 0.5);
+    if (f) this.wall(f, '#bffaf5', -2);
+    else if (v) this.glow.spray(x, 1.2, z, 50, 6, { life: 0.8, size: 0.3, color: '#bffaf5', gravity: 9 });
+  }
+
+  /** Lightning: jagged lines from the centre that flicker for a moment. */
+  private arcs(x: number, y: number, z: number, r: number, time: number): void { this.arcAt.set(x, y, z); this.arcR = r; this.arcLeft = time; }
+
+  private drawArcs(dt: number): void {
+    this.arcLeft -= dt;
+    this.bolt.visible = this.arcLeft > 0;
+    if (!this.bolt.visible) return;
+    const a = this.bolt.geometry.attributes.position as THREE.BufferAttribute;
+    let n = 0;
+    for (let b = 0; b < ARCS; b++) {
+      const ang = Math.random() * 6.283, len = this.arcR * (0.4 + Math.random() * 0.6);
+      let px = this.arcAt.x, py = this.arcAt.y, pz = this.arcAt.z;
+      for (let s = 0; s < ARC_STEPS; s++) {
+        const t = (s + 1) / ARC_STEPS, j = 0.35 * len / ARC_STEPS * 3;
+        const nx = this.arcAt.x + Math.cos(ang) * len * t + (Math.random() - 0.5) * j, nz = this.arcAt.z + Math.sin(ang) * len * t + (Math.random() - 0.5) * j, ny = this.arcAt.y + (Math.random() - 0.5) * j - t * 0.3;
+        a.setXYZ(n++, px, py, pz); a.setXYZ(n++, nx, ny, nz);
+        px = nx; py = ny; pz = nz;
+      }
+    }
+    a.needsUpdate = true;
+    (this.bolt.material as THREE.LineBasicMaterial).opacity = Math.min(1, this.arcLeft * 4);
+  }
+
+  /** Small things every frame: sparks behind a thrown skill, embers off the beam, and glows on players under a skill. */
+  private trickle(world: World, poses: readonly Pose[], dt: number): void {
+    const g = this.glow, rate = (perSecond: number) => Math.random() < perSecond * dt * g.density;
+    for (const f of world.fields) {
+      if (!f.live && f.kind !== 'barrier') {
+        const c = COLOUR[f.kind] ?? '#fff';
+        for (let i = 0; i < 2; i++) if (rate(70)) g.emit({ x: f.x, y: f.y, z: f.z, vx: (Math.random() - 0.5) * 0.6, vy: (Math.random() - 0.5) * 0.6, vz: (Math.random() - 0.5) * 0.6, life: 0.45, size: 0.22, grow: 0.2, color: c, drag: 2 });
+        if (rate(30)) g.emit({ x: f.x, y: f.y, z: f.z, life: 0.12, size: 0.9, color: c, alpha: 0.6 });
+      }
+      if (f.live && f.kind === 'sunfall' && rate(60)) {
+        const a = Math.random() * 6.283, r = Math.random() * SKILL.sunfall.radius;
+        g.emit({ x: f.x + Math.cos(a) * r, y: f.y + 0.1, z: f.z + Math.sin(a) * r, vy: 3 + Math.random() * 4, life: 0.9, size: 0.25, color: '#ffd27a', drag: 0.5 });
+      }
+      if (f.live && f.kind === 'smoke' && rate(6)) {
+        const a = Math.random() * 6.283, r = SKILL.smoke.radius * 0.95;
+        g.emit({ x: f.x + Math.cos(a) * r, y: f.y + 0.2 + Math.random() * 2, z: f.z + Math.sin(a) * r, vx: Math.cos(a) * 0.4, vy: 0.3, vz: Math.sin(a) * 0.4, life: 2, size: 1.4, grow: 1.8, color: '#6a58c8', alpha: 0.25 });
+      }
+      if (f.live && f.kind === 'barrier' && rate(12)) {
+        const t = Math.random();
+        g.emit({ x: f.ax + (f.bx - f.ax) * t, y: f.y + Math.random() * SKILL.barrier.height, z: f.az + (f.bz - f.az) * t, vy: 0.6, life: 0.8, size: 0.18, color: '#9ff5ee' });
+      }
+    }
+    for (const p of world.players) {
+      if (!p.alive) continue;
+      const o = poses[p.id];
+      if (p.rush > 0 && rate(40)) g.emit({ x: o.x + (Math.random() - 0.5) * 0.6, y: o.y + Math.random() * 1.6, z: o.z + (Math.random() - 0.5) * 0.6, vy: 1.6, life: 0.5, size: 0.22, color: '#ffa040', drag: 1 });
+      if (p.stun > 0 && rate(30)) g.emit({ x: o.x + (Math.random() - 0.5) * 0.7, y: o.y + 0.4 + Math.random() * 1.4, z: o.z + (Math.random() - 0.5) * 0.7, life: 0.25, size: 0.4, color: '#b69cff', shape: STAR, spin: 8 });
+      if (p.regen > 0 && rate(25)) g.emit({ x: o.x + (Math.random() - 0.5) * 0.7, y: o.y + Math.random() * 0.8, z: o.z + (Math.random() - 0.5) * 0.7, vy: 1.4, life: 0.8, size: 0.2, color: '#7ff0b0' });
+      if (p.dash > 0 && rate(90)) g.emit({ x: o.x + (Math.random() - 0.5) * 0.5, y: o.y + 0.2 + Math.random() * 1.4, z: o.z + (Math.random() - 0.5) * 0.5, life: 0.3, size: 0.6, color: '#ffe0c0', alpha: 0.5 });
+    }
   }
 
   private make(f: Field, myTeam: number): View {
@@ -197,6 +346,7 @@ export class SkillFx {
       }
     } else {
       add('ball', new THREE.Mesh(shapes.ball, ballMat(f.kind)));
+      const halo = new THREE.Sprite(haloMat(f.kind)); halo.scale.setScalar(0.9); parts.ball.add(halo);
       if (f.kind === 'fire') {
         const live = new THREE.Group(), flames = new THREE.InstancedMesh(shapes.flame, flameMat, FLAMES), scorch = new THREE.Mesh(shapes.square, scorchMat);
         const embers = new THREE.InstancedMesh(shapes.ember, mats.ember, EMBERS);
@@ -227,6 +377,7 @@ export class SkillFx {
       const { ball, live, ring, thin, slab } = v.parts;
       v.group.position.set(f.x, f.y, f.z);
       if (f.live && v.age === 0 && f.kind === 'smoke') this.burst('smoke', f.x, f.y + 0.4, f.z);
+      if (f.live && v.age === 0 && f.kind === 'barrier') this.wall(f, '#7ff5ec');
       if (f.live) v.age += dt;
       if (ball) ball.visible = !f.live;
       if (live) live.visible = f.live;
@@ -253,13 +404,6 @@ export class SkillFx {
       if (f.kind === 'fire') this.burn(v.parts.flames as THREE.InstancedMesh, v.parts.embers as THREE.InstancedMesh, f.id, Math.min(1, f.left * 2, v.age * 4), face - Math.atan2(f.x, f.z));
     }
 
-    for (const p of this.pulses) {
-      p.age += dt;
-      const k = p.age / p.len;
-      p.mesh.visible = k < 1;
-      if (k < 1) { p.mesh.scale.setScalar(p.radius * (1 - (1 - k) ** 3)); (p.mesh.material as THREE.MeshBasicMaterial).opacity = 0.7 * (1 - k); }
-    }
-
     const reach = fogged ? 2 : eyes.alive && eyes.dark > 0 ? SKILL.eclipse.sight : 0;
     this.murk.forEach((s, i) => {
       s.visible = reach > 0;
@@ -268,6 +412,9 @@ export class SkillFx {
       (s.material as THREE.MeshBasicMaterial).color.set(fogged ? '#3a2d62' : '#0b161a');
     });
 
+    this.trickle(world, poses, dt);
+    this.glow.update(dt);
+    this.drawArcs(dt);
     this.reveal(world, poses, myTeam);
     this.preview(world, world.players[0], armed, yaw, pitch);
   }

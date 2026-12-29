@@ -154,6 +154,21 @@ body:not(.match) #credits{display:none}
 svg{fill:none;stroke:currentColor;stroke-width:2;stroke-linejoin:round;stroke-linecap:round}
 #kit svg{width:20px;height:20px;vertical-align:-5px;margin-right:7px}
 #blind{position:absolute;inset:0;background:#fffaf0;opacity:0}
+#castfx{position:absolute;inset:0;opacity:0;background:radial-gradient(circle at 30% 85%,var(--c,#fff) 0,transparent 45%)}
+#castfx.on{animation:castfx .45s ease-out}
+@keyframes castfx{0%{opacity:.55}100%{opacity:0}}
+#speed{position:absolute;inset:0;opacity:0;background:repeating-conic-gradient(from 0deg at 50% 50%,#fff0 0 2.2deg,#ffffff38 2.6deg 3deg,#fff0 3.4deg 7deg);-webkit-mask:radial-gradient(circle,transparent 30%,#000 75%);mask:radial-gradient(circle,transparent 30%,#000 75%)}
+#speed.on{animation:speed .45s ease-out}
+@keyframes speed{0%{opacity:1;scale:1.25}100%{opacity:0;scale:1}}
+#ultfx{position:absolute;inset:0;opacity:0;display:grid;place-content:center;text-align:center;background:radial-gradient(circle,transparent 25%,var(--c,#ffb347) 120%)}
+#ultfx b{font-size:clamp(40px,8vw,88px);font-weight:700;letter-spacing:.12em;color:#fff;text-shadow:0 0 30px var(--c,#ffb347),0 0 4px #000a;line-height:1}
+#ultfx small{font-size:16px;letter-spacing:.4em;text-transform:uppercase;color:#fff;opacity:.9}
+#ultfx.on{animation:ultfx 1.4s cubic-bezier(.2,.9,.3,1)}
+@keyframes ultfx{0%{opacity:0;scale:1.3}12%{opacity:1;scale:1}70%{opacity:1}100%{opacity:0;scale:1.04}}
+.stun #view{animation:wobble 1.1s ease-in-out infinite;filter:saturate(.7) hue-rotate(20deg)}
+@keyframes wobble{0%,100%{transform:scale(1.03) rotate(0)}25%{transform:scale(1.035) rotate(.5deg) translate(4px,-2px)}75%{transform:scale(1.035) rotate(-.5deg) translate(-4px,2px)}}
+.rush #daze{animation:pulse .5s ease-in-out infinite alternate}
+@keyframes pulse{from{opacity:.7}to{opacity:1}}
 #daze{position:absolute;inset:0;opacity:0;transition:opacity .2s}
 .stun #daze{opacity:1;box-shadow:inset 0 0 160px 30px #8d6cf0b0}
 .rush #daze{opacity:1;box-shadow:inset 0 0 130px #ff9a3c90}
@@ -257,7 +272,7 @@ fieldset label:has(:focus-visible){outline:2px solid var(--bone);outline-offset:
   </div>
 </div>
 <div id="hud">
-  <div id="blind"></div><div id="daze"></div>
+  <div id="blind"></div><div id="daze"></div><div id="castfx"></div><div id="speed"></div><div id="ultfx"><b></b><small></small></div>
   <div id="cross"><i></i><i></i><i></i><i></i></div><div id="marker"></div><div id="kill"><svg viewBox="-50 -50 100 100"></svg><span></span></div>
   <dl id="stats"><div><dt>Kills</dt><dd id="s-kills">0</dd></div><div><dt>Accuracy</dt><dd id="s-acc">–</dd></div><div><dt>Headshots</dt><dd id="s-head">–</dd></div></dl>
   <div id="hurt"></div>
