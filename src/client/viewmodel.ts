@@ -53,6 +53,7 @@ export class ViewModel {
   private swayX = new Spring(160, 20); private swayY = new Spring(160, 20); private dip = new Spring(170, 17);
   private yawKick = new Spring(300, 22); private lean = new Spring(60, 12); private air = new Spring(90, 13); private low = new Spring(120, 18); private landRoll = new Spring(140, 12);
   private slideBack = 0; private flashLeft = 0; private bob = 0; private bobAmount = 0; private clock = 0; private held = -1;
+  private ult = false; private swapFrom = -1;
   private inspecting = 0; private ejectLater = 0; private castAim: Skill['aim'] = 'now';
   private hold = new Spring(140, 19);
   private shells: { mesh: THREE.Mesh; age: number; from: boolean; v: THREE.Vector3; spin: THREE.Vector3 }[] = [];
@@ -104,7 +105,8 @@ export class ViewModel {
   inspect(): void { if (this.inspecting <= 0) this.inspecting = INSPECT; }
 
   /** A skill leaves the hand: thrown, pushed out, swept along the ground, or pressed to the chest. */
-  cast(skill: Skill): void {
+  cast(skill: Skill, ult = false): void {
+    this.ult = ult;
     this.casting = CAST; this.castAim = skill.aim; this.inspecting = 0; this.released = false; this.show(skill.kind);
     if (skill.aim === 'throw') { this.kickX.velocity += 1.2; this.kickZ.velocity -= 1.6; }
     else if (skill.aim === 'spot') this.kickX.velocity -= 0.8;
@@ -121,7 +123,7 @@ export class ViewModel {
   private lowered(): number {
     if (this.casting <= 0) return 0;
     const c = 1 - this.casting / CAST;
-    return curve(c, [[0, 1], [0.55, 1], [1, 0]]) * (this.castAim === 'now' ? 0.6 : 1);
+    return curve(c, [[0, 1], [0.62, 1], [1, 0]]);
   }
 
   private eject(delay: number): void {
@@ -190,8 +192,15 @@ export class ViewModel {
       this.left.geometry = this.right.geometry = part(`arm${p.agent}`);
       this.left.material = this.right.material = this.skins[p.agent] ??= personMaterial(p.agent, '#fff', true);
     }
-    const held = p.guns[p.slot], g = this.guns[held], w = WEAPONS[held], h = HOLDS[held];
-    if (held !== this.held) { this.held = held; this.inspecting = 0; }
+    let held = p.guns[p.slot];
+    const w = WEAPONS[held];
+    if (held !== this.held) { this.swapFrom = this.held; this.held = held; this.inspecting = 0; }
+    // Switching guns: the old one drops out of sight first, then the new one comes up.
+    const e0 = w.equip > 0 && p.equipping > 0 ? 1 - p.equipping / w.equip : 1;
+    const dropping = this.swapFrom >= 0 && e0 < SWAP;
+    if (e0 >= SWAP || p.equipping <= 0) this.swapFrom = -1;
+    if (dropping) held = this.swapFrom;
+    const g = this.guns[held], h = HOLDS[held];
     this.guns.forEach((x) => { x.root.visible = x === g; });
     this.clock += dt;
 
@@ -214,8 +223,9 @@ export class ViewModel {
     const hold = this.hold.step(dt, holding ? 1 : 0), aside = Math.min(1, Math.max(0, hold) + this.lowered());
 
     // Drawing a gun: it comes up from below and to the right, turning into the hands, and settles.
-    const e = w.equip > 0 ? 1 - p.equipping / w.equip : 1;
-    const up = e >= 1 ? 1 : 1 + 2.4 * (e - 1) ** 3 + 1.4 * (e - 1) ** 2, down = 1 - up;
+    const e = dropping ? 0 : this.swapFrom >= 0 || e0 < 1 ? Math.min(1, (e0 - SWAP) / (1 - SWAP)) : 1;
+    const up = e >= 1 ? 1 : e <= 0 ? 0 : 1 + 2.4 * (e - 1) ** 3 + 1.4 * (e - 1) ** 2;
+    const down = dropping ? (e0 / SWAP) ** 2 : 1 - up;
     const t = p.reloading > 0 ? 1 - p.reloading / w.reload : 0;
     const tilt = curve(t, [[0, 0], [0.12, 1], [0.66, 1], [0.8, 0.55], [1, 0]]);
     const jolt = curve(t, [[0.56, 0], [0.6, 1], [0.68, 0], [0.8, 0], [0.84, 0.8], [0.93, 0]]);
@@ -232,12 +242,12 @@ export class ViewModel {
     const breathe = Math.sin(this.clock * 1.7) * (1 - Math.min(1, this.bobAmount));
     const home = HOME[held];
     this.rig.position.set(
-      home[0] + aside * 0.05 + sx * 0.035 + bx * 0.011 - tilt * 0.03 + down * 0.09 - lean * 0.012 - show * 0.02 - tip * 0.02,
-      home[1] - aside * 0.2 - sy * 0.03 + by * 0.012 + breathe * 0.0025 + dip * 0.6 - air * 0.03 - down * 0.32 - crouch * 0.02 + tilt * 0.015 + jolt * 0.012 + show * 0.03 + tip * 0.02,
+      home[0] + aside * 0.12 + sx * 0.035 + bx * 0.011 - tilt * 0.03 + down * 0.09 - lean * 0.012 - show * 0.02 - tip * 0.02,
+      home[1] - aside * 0.42 - sy * 0.03 + by * 0.012 + breathe * 0.0025 + dip * 0.6 - air * 0.03 - down * 0.32 - crouch * 0.02 + tilt * 0.015 + jolt * 0.012 + show * 0.03 + tip * 0.02,
       home[2] + back * 0.9 + crouch * 0.02 + down * 0.08 + show * 0.06,
     );
     this.rig.rotation.set(
-      rise * 1.1 - aside * 0.55 - down * 0.9 + tilt * 0.22 - sy * 0.12 + by * 0.02 + breathe * 0.006 - air * 0.06 + show * 0.12 + tip * 0.7,
+      rise * 1.1 - aside * 0.9 - down * 0.9 + tilt * 0.22 - sy * 0.12 + by * 0.02 + breathe * 0.006 - air * 0.06 + show * 0.12 + tip * 0.7,
       sx * 0.2 + yk + tilt * 0.12 + bx * 0.025 + down * 0.5 + show * 0.7 - tip * 0.2,
       roll - aside * 0.35 - sx * 0.16 - tilt * 0.5 + down * -0.7 - lean * 0.14 + bx * 0.02 + lr + show * 0.25 - tip * 0.4,
       'YXZ');
@@ -257,25 +267,28 @@ export class ViewModel {
     this.left.rotation.set(0, 0, toMag * 0.4);
     // The off hand: holding a skill up while aiming it, then throwing, pushing, sweeping or clenching it.
     this.casting = Math.max(0, this.casting - dt);
-    const c = this.casting > 0 ? 1 - this.casting / CAST : 0, k = Math.max(0, Math.min(1, hold));
+    const c = this.casting > 0 ? 1 - this.casting / CAST : 0;
+    // A quick cast with nothing held first still brings the hand up into view before it moves.
+    const k = Math.max(0, Math.min(1, Math.max(hold, curve(c, [[0, 0], [0.14, 1], [0.8, 1], [1, 0]]))));
     // Targets are in view space; the hand lives in the gun's space, so bring them across.
     this.rig.updateMatrix(); INV.copy(this.rig.matrix).invert();
     const L = (v: THREE.Vector3) => v.applyMatrix4(INV);
     HAND.copy(this.left.position);
-    const orb = HOLD_AT.set(-0.16 + sx * 0.02 + bx * 0.006, -0.1 + by * 0.006 + breathe * 0.003 - sy * 0.015, -0.3);
+    const orb = HOLD_AT.set(-0.11 + sx * 0.025 + bx * 0.008, -0.12 + by * 0.008 + breathe * 0.004 - sy * 0.02, -0.27);
     HAND.lerp(L(orb), k);
+    // Palm turned up and a little in, so the skill floats above it.
     let ox = k * 0.75, oz = -k * 0.35, glow = k;
     if (c > 0) {
       const aim = this.castAim;
       if (aim === 'throw') {
         // Cock back beside the head, whip forward and down.
-        const cock = curve(c, [[0, 0], [0.28, 1], [0.38, 1], [0.5, 0]]), fling = curve(c, [[0.3, 0], [0.5, 1], [0.62, 1], [1, 0]]);
-        HAND.lerp(L(V1.set(-0.2, 0.01, -0.3)), cock).lerp(L(V2.set(-0.07, -0.05, -0.56)), fling);
-        ox += cock * -0.6 + fling * 0.5; oz += cock * 0.3 - fling * 0.2; glow = Math.max(glow * (1 - fling), c < 0.45 ? 1 : 0);
+        const cock = curve(c, [[0, 0], [0.3, 1], [0.4, 1], [0.48, 0]]), fling = curve(c, [[0.34, 0], [0.48, 1], [0.66, 1], [1, 0]]);
+        HAND.lerp(L(V1.set(-0.17, -0.025, -0.26)), cock).lerp(L(V2.set(-0.02, -0.03, -0.55)), fling);
+        ox += cock * -0.7 + fling * 0.45; oz += cock * 0.45 - fling * 0.2; glow = Math.max(glow * (1 - fling), c < 0.45 ? 1 : 0);
       } else if (aim === 'spot') {
         // Raise the open hand and push it out towards the spot.
         const push = curve(c, [[0, 0], [0.3, 1], [0.7, 1], [1, 0]]);
-        HAND.lerp(L(V1.set(-0.13, -0.01 + push * 0.02, -0.46)), push);
+        HAND.lerp(L(V1.set(-0.08, 0.0 + push * 0.02, -0.46)), push);
         ox += push * 0.35; oz -= push * 0.15; glow = Math.max(glow * (1 - push), c < 0.35 ? 1.3 : 0);
       } else if (aim === 'wall') {
         // Sweep low across the floor from left to right.
@@ -285,16 +298,24 @@ export class ViewModel {
       } else {
         // Pull a fist to the chest; the glow flares in it.
         const fist = curve(c, [[0, 0], [0.3, 1], [0.65, 1], [1, 0]]);
-        HAND.lerp(L(V1.set(-0.12, -0.05, -0.36)), fist);
-        ox += fist * 0.3; oz -= fist * 0.5; glow = Math.max(glow, curve(c, [[0.2, 0], [0.4, 1.6], [0.7, 0]]));
+        HAND.lerp(L(V1.set(this.ult ? -0.09 : -0.1, -0.08, -0.33)), fist);
+        ox += fist * 0.6; oz -= fist * 0.5; glow = Math.max(glow, curve(c, [[0.2, 0], [0.4, 1.6], [0.7, 0]]));
       }
     }
     this.left.position.copy(HAND);
+    // Ultimate: the gun hand joins in, both palms cupped around the glow.
+    if (this.ult && c > 0) {
+      const both = curve(c, [[0, 0], [0.25, 1], [0.7, 1], [1, 0]]);
+      this.right.position.lerp(L(V1.set(0.09, -0.09, -0.33)), both);
+      this.right.rotation.set(both * 0.6 - this.rig.rotation.x * both, -this.rig.rotation.y * both, both * 0.5 - this.rig.rotation.z * both);
+    } else this.right.rotation.set(0, 0, 0);
+    this.right.visible = true;
     // Undo the gun's own turn so the hand keeps its pose while the gun drops away.
     const off = Math.min(1, k + (c > 0 ? 1 : 0));
     this.left.rotation.x += ox - this.rig.rotation.x * off; this.left.rotation.z += oz - this.rig.rotation.z * off; this.left.rotation.y -= this.rig.rotation.y * off;
     this.spark.visible = glow > 0.05 && !(this.released && c > 0 && this.castAim !== 'now');
-    this.spark.position.copy(this.left.position).add(SPARK);
+    // The skill floats just above the palm, measured in the camera's space so it stays put while the gun moves.
+    this.spark.position.copy(L(V1.copy(this.left.position).applyMatrix4(this.rig.matrix).add(SPARK)));
     this.spark.scale.setScalar(Math.max(0.01, Math.min(1.3, glow) * (1 + Math.sin(this.clock * 12) * 0.05)));
     this.spin(dt);
     // Where the hand is, in the camera's space, for the sparks.
@@ -333,7 +354,7 @@ export class ViewModel {
 const ORB: Record<string, string> = { dash: '#ff9a4a', flash: '#fff3d0', overdrive: '#ffb347', smoke: '#9c86ff', fire: '#ff7a35', eclipse: '#7f6bff', mend: '#7ff0b0', barrier: '#4fd0cb', revive: '#ffe08a', radar: '#59e0d8', shock: '#b69cff', sunfall: '#ffc861' };
 const WHITE = new THREE.Color('#fff'), SHELLS = 10, INSPECT = 2.6, PORT = new THREE.Vector3();
 /** The gun stays down for the first part of a cast, then comes back up. */
-const CAST = 0.7, INV = new THREE.Matrix4(), HAND = new THREE.Vector3(), HOLD_AT = new THREE.Vector3(), V1 = new THREE.Vector3(), V2 = new THREE.Vector3(), SPARK = new THREE.Vector3(0.035, 0.075, -0.03);
+const SWAP = 0.3, CAST = 0.75, INV = new THREE.Matrix4(), HAND = new THREE.Vector3(), HOLD_AT = new THREE.Vector3(), V1 = new THREE.Vector3(), V2 = new THREE.Vector3(), SPARK = new THREE.Vector3(0.025, 0.075, -0.035);
 const MAG_HAND = new THREE.Vector3(), MAG_GRIP = new THREE.Vector3(-0.012, -0.055, 0), SLIDE_HAND = new THREE.Vector3();
 
 /** Resting place of each gun, in WEAPONS order. */

@@ -535,7 +535,7 @@ function handle(e: Heard, predicted = false): void {
           replay(u, 'on');
         }
       }
-      if (e.by === ME) { sound.skill(e.kind); const s = AGENTS[p.agent].skills.find((k) => k.kind === e.kind); if (s) gun.cast(s); } else heard(e.ox ?? p.x, e.oz ?? p.z, () => sound.skill(e.kind));
+      if (e.by === ME) { sound.skill(e.kind); const s = AGENTS[p.agent].skills.find((k) => k.kind === e.kind); if (s) gun.cast(s, e.slot === 3); } else heard(e.ox ?? p.x, e.oz ?? p.z, () => sound.skill(e.kind));
       if (e.kind === 'eclipse' && p.team !== me.team) announce('Eclipse', 'You can only see a few metres', 'bad');
       return;
     }
