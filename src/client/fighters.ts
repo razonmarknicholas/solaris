@@ -1,15 +1,12 @@
 // The other players of a match, the guns on the ground and the flare.
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
-import { BODY, WEAPONS } from '../sim/rules.ts';
+import { BODY } from '../sim/rules.ts';
 import { Body } from './body.ts';
 import { cellAt } from '../sim/map.ts';
 import type { World } from '../sim/world.ts';
 import { blob } from './targets.ts';
-import { gunGeometry } from './viewmodel.ts';
-
-/** One geometry per weapon, shared by every hand and every dropped gun for as long as the page lives. */
-const gunShapes = WEAPONS.map((_, i) => gunGeometry(i));
+import { gunGeometry, modelMaterial } from './models.ts';
 
 const INK = '#20343a', BONE = '#f0e6d4';
 
@@ -66,6 +63,7 @@ export class Fighters {
       const inside = Math.hypot(o.x - poses[hide].x, o.z - poses[hide].z) < 0.6;
       f.body.group.visible = !inside;
       f.body.update({ ...o, vx: p.vx, vz: p.vz, crouch: p.crouch, grounded: p.grounded, alive: p.alive, using: p.using > 0, weapon: Math.max(0, p.guns[p.slot]) }, dt, ground);
+      f.body.light(world.map, o.x, o.y, o.z, dt);
       f.shadow.visible = !inside && p.alive;
       f.shadow.position.set(o.x, ground(o.x, o.z) + 0.012, o.z);
       f.mark.visible = p.alive && p.team === myTeam && p.id !== hide;
@@ -79,12 +77,14 @@ const floorAt = (world: World, x: number, z: number): number => world.map.height
 export class GroundGuns {
   readonly group = new THREE.Group();
   private pool: THREE.Mesh[] = [];
-  private mat = new THREE.MeshLambertMaterial({ vertexColors: true, emissive: '#ff9a6a', emissiveIntensity: 0.12 });
+  private mat = modelMaterial('#1f9195', '#ffffff');
+
+  constructor() { this.mat.uniforms.probe.value.set(0.5, 0.8); this.mat.uniforms.flash.value = 0.04; }
 
   update(world: World): void {
     const drops = world.match?.drops ?? [];
     while (this.pool.length < drops.length) {
-      const m = new THREE.Mesh(gunShapes[0], this.mat);
+      const m = new THREE.Mesh(gunGeometry(0), this.mat);
       m.rotation.order = 'YXZ';
       this.pool.push(m); this.group.add(m);
     }
@@ -92,7 +92,7 @@ export class GroundGuns {
       const d = drops[i];
       m.visible = !!d;
       if (!d) return;
-      m.geometry = gunShapes[d.weapon];
+      m.geometry = gunGeometry(d.weapon);
       m.position.set(d.x, floorAt(world, d.x, d.z) + 0.04, d.z);
       m.rotation.set(0, d.x * 7 + d.z * 3, Math.PI / 2);
     });

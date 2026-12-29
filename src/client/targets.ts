@@ -2,46 +2,50 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { BODY } from '../sim/rules.ts';
+import type { GameMap } from '../sim/map.ts';
+import { KIND, Probe, modelMaterial } from './models.ts';
+import { TEAM_COLOURS } from './palette.ts';
+import { CASTS } from './shadows.ts';
 import type { Player, World } from '../sim/world.ts';
 
-function pawn(accent: THREE.ColorRepresentation): THREE.BufferGeometry {
+function pawn(): THREE.BufferGeometry {
   const head = BODY.eyeStand + BODY.headAboveEye;
-  const paint = (g: THREE.BufferGeometry, color: THREE.ColorRepresentation) => {
-    const c = new THREE.Color(color), n = g.attributes.position.count;
-    g.setAttribute('color', new THREE.Float32BufferAttribute(Array.from({ length: n * 3 }, (_, i) => c.toArray()[i % 3]), 3));
+  const paint = (g: THREE.BufferGeometry, kind: number) => {
+    const n = g.attributes.position.count, look = new Uint8Array(n * 2);
+    for (let i = 0; i < n; i++) { look[i * 2] = kind; look[i * 2 + 1] = 255; }
+    g.setAttribute('look', new THREE.BufferAttribute(look, 2)); g.deleteAttribute('uv');
     return g;
   };
-  const lathe = (pts: [number, number][], color: THREE.ColorRepresentation) =>
-    paint(new THREE.LatheGeometry(pts.map(([r, y]) => new THREE.Vector2(r, y)), 20), color);
-  const ink = '#20343a', bone = '#f3ead9';
+  const lathe = (pts: [number, number][], kind: number) => paint(new THREE.LatheGeometry(pts.map(([r, y]) => new THREE.Vector2(r, y)), 32), kind);
+  const { ink, pale, team, steel } = KIND, r = BODY.headRadius;
   return mergeGeometries([
-    lathe([[0, 0], [0.24, 0], [0.25, 0.05], [0.22, 0.1], [0.13, 0.17]], ink),
-    lathe([[0.13, 0.17], [0.11, 0.35], [0.14, 0.62], [0.19, 0.78]], bone),
-    lathe([[0.19, 0.78], [0.225, 0.88]], accent),
-    lathe([[0.225, 0.88], [0.255, 1.04], [0.25, 1.12]], bone),
-    lathe([[0.25, 1.12], [0.21, 1.21], [0.1, 1.27]], accent),
-    lathe([[0.1, 1.27], [0.085, 1.33]], ink),
-    paint(new THREE.SphereGeometry(BODY.headRadius - 0.005, 20, 14).translate(0, head, 0), accent),
-    paint(new THREE.TorusGeometry(BODY.headRadius - 0.012, 0.016, 8, 28).rotateX(Math.PI / 2).translate(0, head, 0), ink),
+    lathe([[0.001, 0], [0.24, 0], [0.25, 0.015], [0.25, 0.05], [0.22, 0.08], [0.1, 0.1]], ink),
+    lathe([[0.075, 0.1], [0.05, 0.12], [0.05, 0.5], [0.075, 0.52]], steel),
+    lathe([[0.075, 0.5], [0.16, 0.6], [0.2, 0.76]], pale), lathe([[0.2, 0.76], [0.212, 0.77], [0.226, 0.86], [0.218, 0.87]], team),
+    lathe([[0.218, 0.87], [0.25, 1.02], [0.25, 1.1], [0.236, 1.15]], pale), lathe([[0.244, 1.15], [0.236, 1.18], [0.2, 1.235], [0.1, 1.27], [0.06, 1.275]], team),
+    lathe([[0.06, 1.27], [0.056, head - r + 0.02]], steel),
+    paint(new THREE.SphereGeometry(r - 0.004, 32, 22).translate(0, head, 0), team),
+    paint(new THREE.TorusGeometry(r - 0.01, 0.013, 8, 40).rotateX(Math.PI / 2).translate(0, head, 0), ink),
   ])!;
 }
 
-interface Pawn { mesh: THREE.Mesh<THREE.BufferGeometry, THREE.MeshLambertMaterial>; shadow: THREE.Mesh; flash: number; dead: number; born: number; axis: THREE.Vector3 }
+interface Pawn { mesh: THREE.Mesh<THREE.BufferGeometry, THREE.ShaderMaterial>; probe: Probe; shadow: THREE.Mesh; flash: number; dead: number; born: number; axis: THREE.Vector3 }
 
 export class Targets {
   readonly group = new THREE.Group();
   private pawns = new Map<number, Pawn>();
 
   constructor(world: World) {
-    const still = pawn('#e4502f'), moving = pawn('#1f8a8c');
+    const shape = pawn();
     const disc = new THREE.CircleGeometry(0.42, 20).rotateX(-Math.PI / 2);
     const shade = new THREE.MeshBasicMaterial({ map: blob(), transparent: true, depthWrite: false });
     for (const p of world.players) {
       if (p.kind !== 'target') continue;
-      const mesh = new THREE.Mesh(world.map.targets[p.id - 1].moving ? moving : still, new THREE.MeshLambertMaterial({ vertexColors: true, emissive: '#ffffff', emissiveIntensity: 0 }));
+      const mesh = new THREE.Mesh(shape, modelMaterial(TEAM_COLOURS[world.map.targets[p.id - 1].moving ? 0 : 1], '#ffffff'));
+      mesh.layers.enable(CASTS);
       const shadow = new THREE.Mesh(disc, shade);
       this.group.add(mesh, shadow);
-      this.pawns.set(p.id, { mesh, shadow, flash: 0, dead: 0, born: 1, axis: new THREE.Vector3(1, 0, 0) });
+      this.pawns.set(p.id, { mesh, shadow, probe: new Probe(), flash: 0, dead: 0, born: 1, axis: new THREE.Vector3(1, 0, 0) });
     }
   }
 
@@ -57,11 +61,12 @@ export class Targets {
     if (p) { p.dead = 0; p.born = 0; }
   }
 
-  update(p: Player, x: number, y: number, z: number, dt: number): void {
+  update(map: GameMap, p: Player, x: number, y: number, z: number, dt: number): void {
     const v = this.pawns.get(p.id);
     if (!v) return;
     v.flash = Math.max(0, v.flash - dt * 9);
-    v.mesh.material.emissiveIntensity = v.flash * 0.55;
+    v.mesh.material.uniforms.flash.value = v.flash * 0.5;
+    v.probe.update(map, x, y, z, dt); v.mesh.material.uniforms.probe.value.set(v.probe.seen, v.probe.sky);
     v.mesh.position.set(x, y, z);
     v.shadow.position.set(x, y + 0.012, z);
     if (v.dead > 0) {

@@ -1,149 +1,34 @@
 // One person seen from outside. The pose is a set of joints; bones are only drawn between them.
 // Alive, the joints come from the walk cycle and inverse kinematics. Dead, the same joints fall as a rag doll.
 import * as THREE from 'three';
-import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
-import { BODY, WEAPONS } from '../sim/rules.ts';
+import { BODY } from '../sim/rules.ts';
+import type { GameMap } from '../sim/map.ts';
+import { HOLDS, Probe, gunGeometry, modelMaterial, part } from './models.ts';
 import { GLOW, TEAM_COLOURS } from './palette.ts';
-import { gunGeometry, gunHolds } from './viewmodel.ts';
+import { CASTS } from './shadows.ts';
 
-const INK = '#1d3036', CLOTH = '#3a535a', BONE = '#eadfca', BOOT = '#15242a', GLOVE = '#26393f';
-
-const HIP = 0.78, THIGH = 0.4, SHIN = 0.36, ANKLE = 0.07, UPPER = 0.25, FORE = 0.24;
+/** Lengths of the sculpted body. They must match scripts/bake/models.py. */
+const HIP = 0.84, THIGH = 0.4, SHIN = 0.38, ANKLE = 0.05, UPPER = 0.27, FORE = 0.25, SHOULDER = 0.185;
 
 /** Bones, in the order of the skeleton. */
 const PELVIS = 0, CHEST = 1, HEAD = 2, TAIL = 3, UPPER_ARM = 4, FOREARM = 6, THIGH_BONE = 8, SHIN_BONE = 10, FOOT = 12, BONES = 14;
 
-// --- modelling ------------------------------------------------------------------------------------
-
-/** Low graphics get rounder things with fewer sides. The outline is the same to within a centimetre. */
+/** Low graphics get the same people with fewer triangles. */
 let coarse = false;
 export function useCoarseBodies(on: boolean): boolean { const changed = coarse !== on; coarse = on; return changed; }
 
-type Ring = readonly [y: number, rx: number, rz: number, z?: number, x?: number];
-/** Skin a stack of rounded-square rings, closed at both ends. This is what makes shapes look sculpted and not assembled. */
-function loft(rings: readonly Ring[], color: string, power = 2.6, full = 14): THREE.BufferGeometry {
-  const sides = coarse ? Math.max(6, Math.round(full * 0.3) * 2) : full;
-  const pos: number[] = [], index: number[] = [];
-  const all: Ring[] = [[rings[0][0], 0.001, 0.001, rings[0][3], rings[0][4]], ...rings, [rings[rings.length - 1][0], 0.001, 0.001, rings[rings.length - 1][3], rings[rings.length - 1][4]]];
-  for (const [y, rx, rz, z = 0, x = 0] of all) for (let i = 0; i < sides; i++) {
-    const a = (i / sides) * Math.PI * 2, c = Math.cos(a), s = Math.sin(a), k = 2 / power;
-    pos.push(x + Math.sign(c) * Math.abs(c) ** k * rx, y, z + Math.sign(s) * Math.abs(s) ** k * rz);
-  }
-  for (let r = 0; r < all.length - 1; r++) for (let i = 0; i < sides; i++) {
-    const a = r * sides + i, b = r * sides + ((i + 1) % sides);
-    index.push(a, a + sides, b, b, a + sides, b + sides);
-  }
-  const g = new THREE.BufferGeometry();
-  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
-  g.setIndex(all[0][0] < all[all.length - 1][0] ? index : index.reverse());
-  g.computeVertexNormals();
-  return colour(g, color);
-}
-function colour(g: THREE.BufferGeometry, color: string): THREE.BufferGeometry {
-  const out = g.index ? g.toNonIndexed() : g, c = new THREE.Color(color), n = out.attributes.position.count, a = new Float32Array(n * 3);
-  for (let i = 0; i < n; i++) c.toArray(a, i * 3);
-  out.setAttribute('color', new THREE.BufferAttribute(a, 3));
-  out.deleteAttribute('uv');
+/** Where each bone was when the body was sculpted, turned inside out. */
+function restPose(scarf: boolean): THREE.Matrix4[] {
+  const at = (x: number, y: number, z: number, ux = 0, uy = 1) => {
+    const Y = new THREE.Vector3(ux, uy, 0), Z = new THREE.Vector3(0, 0, 1);
+    return new THREE.Matrix4().makeBasis(new THREE.Vector3().crossVectors(Y, Z), Y, Z).setPosition(x, y, z).invert();
+  };
+  const c = Math.sqrt(0.75), out = [at(0, 0.86, 0), at(0, 1.3, 0), at(0, 1.5, 0), scarf ? at(0, 1.3, 0.1, 0, -1) : at(0, 0.92, 0.125, 0, -1)];
+  const pair = (x: number, y: number, ux: number, uy: number) => { for (const s of [-1, 1]) out.push(at(x * s, y, 0, ux * s, uy)); };
+  pair(SHOULDER, 1.245, 0.5, -c); pair(SHOULDER + UPPER * 0.5, 1.245 - UPPER * c, 0.5, -c);
+  pair(0.095, 0.83, 0, -1); pair(0.095, 0.43, 0, -1); pair(0.095, ANKLE, 0, 1);
   return out;
 }
-const box = (w: number, h: number, d: number, x: number, y: number, z: number, c: string) =>
-  loft([[-h / 2, w / 2 - 0.008, d / 2 - 0.008], [-h / 2 + 0.01, w / 2, d / 2], [h / 2 - 0.01, w / 2, d / 2], [h / 2, w / 2 - 0.008, d / 2 - 0.008]], c, 7, 8).translate(x, y, z);
-const ball = (rx: number, ry: number, rz: number, x: number, y: number, z: number, c: string) => colour(new THREE.SphereGeometry(1, coarse ? 8 : 14, coarse ? 5 : 9).scale(rx, ry, rz).translate(x, y, z), c);
-/** A band of a sphere facing forward: visors and brow plates. */
-const band = (r: number, from: number, to: number, wide: number, c: string, sx = 1, sy = 1, sz = 1) =>
-  colour(new THREE.SphereGeometry(r, coarse ? 10 : 20, coarse ? 2 : 4, Math.PI * 1.5 - wide, wide * 2, from, to - from).scale(sx, sy, sz), c);
-const mirror = (g: THREE.BufferGeometry): THREE.BufferGeometry => {
-  const m = g.clone().scale(-1, 1, 1), p = m.attributes.position;
-  for (const name of ['position', 'normal', 'color']) { // swap two corners so faces still point outward
-    const a = m.attributes[name].array;
-    for (let t = 0; t < p.count; t += 3) for (let k = 0; k < 3; k++) { const i = (t + 1) * 3 + k, j = (t + 2) * 3 + k, v = a[i]; a[i] = a[j]; a[j] = v; }
-  }
-  return m;
-};
-
-/** Parts per bone. Trunk bones have y up and face -z; limb bones run along +y from the upper joint, with -z to the front. */
-function parts(team: string, agent: number): THREE.BufferGeometry[][] {
-  const glow = GLOW[agent], b: THREE.BufferGeometry[][] = Array.from({ length: BONES }, () => []);
-  const heavy = agent === 2, r = BODY.headRadius;
-
-  b[PELVIS].push(
-    loft([[-0.1, 0.11, 0.1], [-0.05, 0.16, 0.125], [0.05, 0.165, 0.13], [0.12, 0.145, 0.115]], CLOTH),
-    loft([[0.055, 0.172, 0.137], [0.1, 0.17, 0.135]], INK, 3), box(0.06, 0.05, 0.02, 0, 0.078, -0.138, glow),
-    box(0.07, 0.09, 0.05, 0.15, 0.03, -0.06, INK), box(0.07, 0.09, 0.05, -0.15, 0.03, -0.06, INK),
-  );
-  // Chest origin is the base of the neck, 0.47 above the hip.
-  b[CHEST].push(
-    loft([[-0.4, 0.14, 0.108], [-0.3, 0.158, 0.118], [-0.16, 0.2, 0.135, -0.004], [-0.06, 0.205, 0.128], [-0.005, 0.13, 0.095], [0.02, 0.07, 0.07]], team, 2.7, 18),
-    loft([[-0.33, 0.13, 0.03], [-0.3, 0.145, 0.045], [-0.14, 0.155, 0.05], [-0.075, 0.12, 0.035]], BONE, 3.4).translate(0, 0, -0.108), // chest plate
-    loft([[-0.36, 0.12, 0.04], [-0.3, 0.14, 0.06], [-0.12, 0.14, 0.065], [-0.07, 0.11, 0.04]], INK, 3.6).translate(0, 0, 0.13), // pack
-    box(0.05, 0.05, 0.02, 0.075, -0.15, -0.156, glow),
-    loft([[-0.02, 0.1, 0.1], [0.03, 0.105, 0.105], [0.06, 0.085, 0.085]], INK, 2.2), // collar
-  );
-  const pad = heavy ? 1.35 : 1;
-  for (const s of [1, -1]) b[CHEST].push(ball(0.075 * pad, 0.07 * pad, 0.085 * pad, 0.205 * s, -0.055, 0, agent === 3 && s < 0 ? CLOTH : BONE), box(0.034, 0.24, 0.02, 0.105 * s, -0.12, -0.137, INK));
-
-  b[HEAD].push(
-    loft([[-0.17, 0.09, 0.1, -0.02], [-0.12, 0.135, 0.15, -0.015], [-0.03, 0.17, 0.185], [0.06, 0.178, 0.192, 0.004], [0.13, 0.155, 0.168, 0.008], [0.18, 0.095, 0.105, 0.01], [0.2, 0.03, 0.035, 0.01]], team, 2.25, 20),
-    band(1, 1.28, 1.72, 1.05, INK, 0.184, 0.21, 0.204), band(1, 1.4, 1.58, 0.92, glow, 0.187, 0.21, 0.208), // visor and its light
-    loft([[-0.185, 0.055, 0.05], [-0.14, 0.085, 0.06], [-0.07, 0.09, 0.055]], BONE, 3).translate(0, 0, -0.125), // jaw guard
-    ball(0.03, 0.05, 0.05, 0.172, -0.02, 0.01, INK), ball(0.03, 0.05, 0.05, -0.172, -0.02, 0.01, INK), // ear pieces
-  );
-  // Silhouettes. Everything here is thin or tight to the helmet, so it never promises a bigger target.
-  if (agent === 0) {
-    for (const s of [1, -1]) b[HEAD].push(loft([[0, 0.012, 0.05], [0.13, 0.009, 0.03], [0.24, 0.004, 0.008]], BONE, 3).rotateX(1.05).translate(0.12 * s, 0.09, 0.09));
-    b[HEAD].push(loft([[-0.02, 0.014, 0.15], [0.02, 0.01, 0.12]], glow, 3).translate(0, 0.2, 0.0));
-    b[TAIL].push(loft([[-0.02, 0.05, 0.02], [0.16, 0.055, 0.014], [0.34, 0.03, 0.006]], glow, 3)); // scarf
-  } else if (agent === 1) {
-    b[HEAD].push(colour(new THREE.TorusGeometry(r * 1.05, 0.013, 6, 36), glow).translate(0, 0.03, 0.13));
-    b[HEAD].push(loft([[-0.16, 0.14, 0.1, 0.05], [0, 0.192, 0.15, 0.06], [0.12, 0.178, 0.14, 0.05], [0.2, 0.09, 0.09, 0.04]], INK, 2.3, 18)); // hood
-    b[TAIL].push(loft([[-0.02, 0.15, 0.03], [0.2, 0.18, 0.022], [0.42, 0.2, 0.014], [0.56, 0.2, 0.008]], INK, 4), loft([[0.52, 0.202, 0.012], [0.565, 0.204, 0.01]], glow, 4)); // long coat
-  } else if (agent === 2) {
-    b[HEAD].push(loft([[0.17, 0.05, 0.05], [0.205, 0.055, 0.055], [0.22, 0.04, 0.04]], INK, 2.4), ball(0.032, 0.03, 0.032, 0, 0.232, 0, glow), band(1, 0.95, 1.25, 1.2, BONE, 0.19, 0.212, 0.21));
-    b[CHEST].push(box(0.2, 0.26, 0.09, 0, -0.18, 0.215, BONE), colour(new THREE.CylinderGeometry(0.05, 0.05, 0.02, 18).rotateX(Math.PI / 2).translate(0, -0.15, 0.265), glow));
-    b[TAIL].push(loft([[-0.02, 0.12, 0.02], [0.14, 0.13, 0.014], [0.2, 0.12, 0.008]], CLOTH, 4));
-  } else {
-    b[HEAD].push(colour(new THREE.CylinderGeometry(0.005, 0.009, 0.3, 6).rotateX(0.3), INK).translate(0.165, 0.13, 0.07), ball(0.015, 0.015, 0.015, 0.165, 0.275, 0.115, glow), box(0.05, 0.06, 0.05, 0.165, 0.02, 0.04, BONE));
-    b[CHEST].push(box(0.045, 0.52, 0.045, 0, 0, 0, INK).rotateZ(0.75).translate(0.02, -0.2, 0.205), ball(0.03, 0.03, 0.03, -0.165, -0.02, 0.205, glow)); // spear case
-    b[TAIL].push(loft([[-0.02, 0.06, 0.016], [0.24, 0.07, 0.01], [0.3, 0.02, 0.005]], team, 4).translate(0.07, 0, 0));
-  }
-
-  const upper = loft([[-0.03, 0.045, 0.05], [0.02, 0.064, 0.066], [0.14, 0.056, 0.058], [UPPER + 0.02, 0.043, 0.046]], team, 2.2, 12);
-  const fore = mergeGeometries([
-    loft([[-0.03, 0.043, 0.045], [0.06, 0.052, 0.052], [0.17, 0.042, 0.042], [0.2, 0.038, 0.038]], CLOTH, 2.3, 12), loft([[0.05, 0.057, 0.057], [0.15, 0.05, 0.05]], BONE, 3, 12),
-    ball(0.036, 0.055, 0.045, 0, FORE + 0.005, 0, GLOVE), ball(0.014, 0.034, 0.016, 0.03, FORE - 0.005, -0.03, GLOVE),
-  ])!;
-  const thigh = loft([[-0.06, 0.07, 0.08], [0.02, 0.092, 0.1], [0.18, 0.08, 0.088], [THIGH, 0.06, 0.066]], CLOTH, 2.3, 14);
-  const shin = mergeGeometries([
-    loft([[-0.04, 0.052, 0.056], [0.06, 0.062, 0.07, 0.01], [0.2, 0.053, 0.058, 0.006], [SHIN, 0.046, 0.05]], CLOTH, 2.3, 12),
-    loft([[-0.055, 0.035, 0.02], [0, 0.056, 0.035], [0.055, 0.036, 0.022]], BONE, 3, 12).translate(0, 0, -0.05), // knee
-    loft([[0.18, 0.062, 0.066], [SHIN + 0.02, 0.056, 0.062]], BOOT, 2.6, 12),
-  ])!;
-  const foot = mergeGeometries([loft([[-ANKLE, 0.052, 0.125, -0.045], [-ANKLE + 0.03, 0.054, 0.127, -0.045], [-0.005, 0.047, 0.08, -0.015], [0.03, 0.045, 0.052]], BOOT, 3, 14), loft([[-ANKLE, 0.056, 0.13, -0.046], [-ANKLE + 0.018, 0.056, 0.13, -0.046]], BONE, 3, 14)])!;
-  b[UPPER_ARM].push(mirror(upper)); b[UPPER_ARM + 1].push(upper);
-  b[FOREARM].push(mirror(fore)); b[FOREARM + 1].push(fore);
-  b[THIGH_BONE].push(mirror(thigh)); b[THIGH_BONE + 1].push(thigh);
-  b[SHIN_BONE].push(mirror(shin)); b[SHIN_BONE + 1].push(shin);
-  b[FOOT].push(mirror(foot)); b[FOOT + 1].push(foot);
-  if (heavy) b[UPPER_ARM].push(loft([[0.02, 0.075, 0.08], [0.12, 0.07, 0.074]], BONE, 3, 12)), b[UPPER_ARM + 1].push(loft([[0.02, 0.075, 0.08], [0.12, 0.07, 0.074]], BONE, 3, 12));
-  return b;
-}
-
-/** Built once per team and agent and kept, so matches and joins never add geometry. */
-const suits = new Map<string, THREE.BufferGeometry>();
-function suit(team: number, agent: number): THREE.BufferGeometry {
-  const key = `${team}.${agent}.${coarse}`;
-  let g = suits.get(key);
-  if (g) return g;
-  const all = parts(TEAM_COLOURS[team], agent).flatMap((list, bone) => list.map((p) => {
-    const n = p.attributes.position.count, idx = new Uint16Array(n * 4), w = new Float32Array(n * 4);
-    for (let i = 0; i < n; i++) { idx[i * 4] = bone; w[i * 4] = 1; }
-    p.setAttribute('skinIndex', new THREE.BufferAttribute(idx, 4)); p.setAttribute('skinWeight', new THREE.BufferAttribute(w, 4));
-    return p;
-  }));
-  suits.set(key, (g = mergeGeometries(all)!));
-  return g;
-}
-const gunShapes = WEAPONS.map((_, i) => gunGeometry(i)), holds = WEAPONS.map((_, i) => gunHolds(i));
 
 // --- posing ---------------------------------------------------------------------------------------
 
@@ -169,8 +54,8 @@ const smooth = (k: number) => k * k * (3 - 2 * k);
 
 export class Body {
   readonly group = new THREE.Group();
-  readonly mesh: THREE.SkinnedMesh<THREE.BufferGeometry, THREE.MeshLambertMaterial>;
-  private gun: THREE.Mesh<THREE.BufferGeometry, THREE.MeshLambertMaterial>;
+  readonly mesh: THREE.SkinnedMesh<THREE.BufferGeometry, THREE.ShaderMaterial>;
+  private gun: THREE.Mesh<THREE.BufferGeometry, THREE.ShaderMaterial>;
   private bones: THREE.Bone[];
   private joints = Array.from({ length: JOINTS }, v);
   private old = Array.from({ length: JOINTS }, v);
@@ -181,19 +66,23 @@ export class Body {
   private drop = 0; private kneel = 0; private lastVx = 0; private lastVz = 0;
   private reload = 0; private reloadFor = 1;
   dead = 0; flash = 0;
+  /** Where the hips are. */
+  get at(): THREE.Vector3 { return this.joints[J.hips]; }
   /** Comet's cloth hangs from the neck, everyone else's from the belt. */
   private scarf: boolean;
+  private probe = new Probe();
   private impulse = new THREE.Vector3();
 
   constructor(team: number, agent: number) {
     this.scarf = agent === 0;
-    const mat = new THREE.MeshLambertMaterial({ vertexColors: true, emissive: '#ffffff', emissiveIntensity: 0 });
+    const mat = modelMaterial(TEAM_COLOURS[team], GLOW[agent]);
     this.bones = Array.from({ length: BONES }, () => new THREE.Bone());
-    this.mesh = new THREE.SkinnedMesh(suit(team, agent), mat);
+    this.mesh = new THREE.SkinnedMesh(part(`agent${agent}${coarse ? '-low' : ''}`), mat);
     this.mesh.add(...this.bones);
-    this.mesh.bind(new THREE.Skeleton(this.bones, this.bones.map(() => new THREE.Matrix4())), new THREE.Matrix4());
+    this.mesh.bind(new THREE.Skeleton(this.bones, restPose(this.scarf)), new THREE.Matrix4());
     this.mesh.boundingSphere = new THREE.Sphere(v(), 1.6);
-    this.gun = new THREE.Mesh(gunShapes[1], mat);
+    this.gun = new THREE.Mesh(gunGeometry(1), mat);
+    this.mesh.layers.enable(CASTS); this.gun.layers.enable(CASTS);
     for (const o of [this.mesh, this.gun, ...this.bones]) o.matrixAutoUpdate = false;
     this.group.add(this.mesh, this.gun);
   }
@@ -206,7 +95,7 @@ export class Body {
   /** `ground` is the floor under a point, for the fall. */
   update(p: Look, dt: number, ground: (x: number, z: number) => number): void {
     this.flash = Math.max(0, this.flash - dt * 9);
-    this.mesh.material.emissiveIntensity = this.flash * 0.45;
+    this.mesh.material.uniforms.flash.value = this.flash * 0.4;
     if (p.alive) { if (this.dead > 0) this.legYaw = null; this.dead = 0; this.pose(p, dt); }
     else {
       if (this.dead === 0) this.collapse(p, dt || 1 / 60);
@@ -217,6 +106,12 @@ export class Body {
     const shrink = Math.max(0, 1 - Math.max(0, this.dead - 2.4) / 0.45);
     this.mesh.visible = shrink > 0;
     this.skin(shrink);
+  }
+
+  /** Sun and sky where this person stands. */
+  light(map: GameMap, x: number, y: number, z: number, dt: number): void {
+    this.probe.update(map, x, y, z, dt);
+    (this.mesh.material.uniforms.probe.value as THREE.Vector2).set(this.probe.seen, this.probe.sky);
   }
 
   private pose(p: Look, dt: number): void {
@@ -251,24 +146,24 @@ export class Body {
     // The head is where the bullets look for it, whatever the rest of the body does.
     j[J.head].set(p.x, p.y + headY, p.z);
     const breath = Math.sin(performance.now() * 0.0021 + p.x) * 0.005;
-    const neck = j[J.neck].set(p.x + leanX * 0.45, p.y + headY - 0.22 + breath, p.z + leanZ * 0.45).addScaledVector(fwd, -0.02 + this.kneel * 0.03 - flinch * 0.12);
+    const neck = j[J.neck].set(p.x + leanX * 0.45, p.y + headY - 0.2 + breath, p.z + leanZ * 0.45).addScaledVector(fwd, -0.02 + this.kneel * 0.03 - flinch * 0.12);
 
     // Shoulders: turned a little, as someone holding a stock does.
     const long = p.weapon !== 1, twist = long ? 0.42 : 0.12;
     t1.copy(side).multiplyScalar(Math.cos(twist)).addScaledVector(fwd, -Math.sin(twist));
-    j[J.shoulder].copy(neck).addScaledVector(t1, -0.195).y -= 0.06;
-    j[J.shoulder + 1].copy(neck).addScaledVector(t1, 0.195).y -= 0.06;
+    j[J.shoulder].copy(neck).addScaledVector(t1, -SHOULDER).y -= 0.055;
+    j[J.shoulder + 1].copy(neck).addScaledVector(t1, SHOULDER).y -= 0.055;
 
     // The gun follows the aim; both hands follow the gun.
     const down = this.reload > 0 ? curve(1 - this.reload / this.reloadFor, 0, 0.12, 0.8, 1) : 0, pitch = p.pitch - down * 0.25 + kick * 0.35;
     aim.copy(fwd).multiplyScalar(Math.cos(pitch)).addScaledVector(UP, Math.sin(pitch));
     aimUp.copy(fwd).multiplyScalar(-Math.sin(pitch)).addScaledVector(UP, Math.cos(pitch));
     aimSide.crossVectors(aim, aimUp);
-    const hold = holds[p.weapon], grip = t2.copy(neck).addScaledVector(aimSide, long ? 0.09 : 0.03).addScaledVector(aim, (long ? 0.25 : 0.4) - kick * 0.05).addScaledVector(aimUp, -0.06 - down * 0.06 - this.kneel * 0.1);
+    const hold = HOLDS[p.weapon], grip = t2.copy(neck).addScaledVector(aimSide, long ? 0.09 : 0.03).addScaledVector(aim, (long ? 0.25 : 0.4) - kick * 0.05).addScaledVector(aimUp, -0.06 - down * 0.06 - this.kneel * 0.1);
     grip.y += (Math.sin(this.stride * 2) * 0.008) * this.pace;
     basis.makeBasis(aimSide, aimUp, t3.copy(aim).negate());
     this.gun.matrix.copy(basis).setPosition(grip);
-    this.gun.geometry = gunShapes[p.weapon];
+    this.gun.geometry = gunGeometry(p.weapon);
     this.gun.visible = this.kneel < 0.5;
     const place = (o: THREE.Vector3, local: THREE.Vector3) => o.copy(grip).addScaledVector(aimSide, local.x).addScaledVector(aimUp, local.y).addScaledVector(aim, -local.z);
     place(j[J.hand + 1], hold.grip); place(j[J.hand], hold.support);
@@ -287,6 +182,8 @@ export class Body {
     }
     for (const s of [0, 1]) {
       pole.copy(UP).multiplyScalar(-1).addScaledVector(side, s ? 0.75 : -0.55).addScaledVector(fwd, -0.15);
+      // The bone ends at the wrist, and the fingers close a little beyond it.
+      j[J.hand + s].addScaledVector(t3.subVectors(j[J.shoulder + s], j[J.hand + s]).normalize(), 0.045);
       bend2(j[J.shoulder + s], j[J.hand + s], pole, UPPER, FORE, j[J.elbow + s]);
     }
 
@@ -356,15 +253,21 @@ export class Body {
     t1.copy(chestUp).normalize().multiplyScalar(-1).addScaledVector(f, -0.12 - Math.max(-0.1, back)).addScaledVector(pole.crossVectors(f, UP), -sway);
     this.bone(TAIL, aim.copy(from).addScaledVector(f, this.scarf ? -0.1 : -0.125).addScaledVector(UP, this.scarf ? 0 : 0.06), t1, f, scale);
     for (const s of [0, 1]) {
-      this.bone(UPPER_ARM + s, j[J.shoulder + s], t1.subVectors(j[J.elbow + s], j[J.shoulder + s]), f, scale);
-      this.bone(FOREARM + s, j[J.elbow + s], t1.subVectors(j[J.hand + s], j[J.elbow + s]), f, scale);
-      this.bone(THIGH_BONE + s, j[J.hip + s], t1.subVectors(j[J.knee + s], j[J.hip + s]), f, scale);
-      this.bone(SHIN_BONE + s, j[J.knee + s], t1.subVectors(j[J.ankle + s], j[J.knee + s]), f, scale);
+      this.limb(UPPER_ARM + s, j[J.shoulder + s], j[J.elbow + s], f, scale);
+      this.limb(FOREARM + s, j[J.elbow + s], j[J.hand + s], f, scale);
+      this.limb(THIGH_BONE + s, j[J.hip + s], j[J.knee + s], f, scale);
+      this.limb(SHIN_BONE + s, j[J.knee + s], j[J.ankle + s], f, scale);
       if (dead) this.bone(FOOT + s, j[J.ankle + s], t1.subVectors(j[J.knee + s], j[J.ankle + s]), f, scale);
       else { const y = this.legYaw!; this.bone(FOOT + s, j[J.ankle + s], UP, t1.set(-Math.sin(y), 0, -Math.cos(y)), scale); }
     }
     this.mesh.boundingSphere!.center.copy(j[J.hips]);
     this.gun.matrixWorldNeedsUpdate = true;
+  }
+
+  /** A limb hangs with its front ahead; as it swings forward its front swings up with it. */
+  private limb(i: number, from: THREE.Vector3, to: THREE.Vector3, f: THREE.Vector3, scale: number): void {
+    t1.subVectors(to, from).normalize();
+    this.bone(i, from, t1, t2.copy(f).multiplyScalar(Math.max(0.02, -t1.y)).addScaledVector(UP, t1.dot(f)), scale);
   }
 
   /** Stand a bone at `at`, its y axis along `up`, its front as near to `front` as that allows. */

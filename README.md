@@ -77,9 +77,42 @@ Isang puntos sa bawat kill, kamatayan, tanim at defuse. Kung ano ang humaharang 
 
 ## Mapa at lisensya
 
-Letra-letrang grid ang mapa sa `src/sim/map.ts`; iisa ang gamit ng banggaan, bala, bots, minimap at itsura. Ang `src/client/mapmesh.ts` ang gumagawa ng 3D at nagbe-bake ng ilaw pagbukas ng laro.
+Letra-letrang grid ang mapa sa `src/sim/map.ts`; iisa ang gamit ng banggaan, bala, bots, minimap at itsura.
 
-Galing sa [Poly Haven](https://polyhaven.com) (CC0) ang mga texture: `large_grey_tiles`, `stone_block_wall`, `plastered_wall_04`, `weathered_planks`, `blue_metal_plate`. Pinroseso ng `scripts/make-textures.py`. Galing sa [The Free Firearm Sound Library](https://opengameart.org/content/the-free-firearm-sound-library) (CC0) ang putok ng mga baril, hiniwa ng `scripts/make-gunshots.py`. Sariling code ang lahat ng modelo, galaw, icon at ibang tunog. Font: Saira Semi Condensed (OFL).
+Ang itsura ay nakahanda na bago pa buksan ang laro, at nasa `src/client/gen/` ang resulta:
+
+| File | Ginagawa |
+|---|---|
+| `src/client/mapgeo.ts` | Hugis ng mapa mula sa grid. Ito rin ang binabasa ng baker, kaya laging tugma |
+| `scripts/bake/light.py` | Ilaw ng langit, ilawan at talbog, kinalkula sa Blender (Cycles) |
+| `scripts/bake/models.py` | Mga agent, kamay at baril, inukit sa code |
+| `scripts/bake/props.py`, `sky.py` | Bundok, pinto, ilawan, tubo at langit |
+| `scripts/make-textures.py` | Mga surface: kulay, umbok at gaspang |
+| `src/client/mapmesh.ts`, `models.ts`, `shadows.ts` | Pagguhit: iisang araw at langit ang nag-iilaw sa mapa, tao at baril |
+
+**Kapag binago ang `mapgeo.ts` o ang grid, kailangang i-bake ulit ang ilaw**, kung hindi ay mali ang mga anino. Mga 10 minuto ang Aphelion sa 4 na CPU core:
+
+```bash
+pip install bpy numpy pillow scikit-image
+```
+
+```bash
+node scripts/bake/dump.ts /tmp/bake
+```
+
+```bash
+python3 scripts/bake/light.py /tmp/bake/aphelion /tmp/bake/sky.hdr aphelion 96
+```
+
+Ang `sky.hdr` ay galing sa `scripts/bake/sky.py`. Ang range ay `/tmp/bake/range` at `range`. Kapag binago ang mga agent o baril, `models.py` lang ang patakbuhin.
+
+Galing sa [Poly Haven](https://polyhaven.com), lahat CC0:
+
+- **Surface:** `large_floor_tiles_02`, `sandstone_blocks_08`, `painted_plaster_wall`, `oak_wood_planks`, `blue_metal_plate`, `sandstone_blocks_05`, `rectangular_paving`
+- **Gamit:** `namaqualand_cliff_01`, `industrial_wall_lamp`, `modular_industrial_pipes_01`, `security_camera_01`, `large_castle_door`
+- **Langit:** `wasteland_clouds_puresky`
+
+Galing sa [The Free Firearm Sound Library](https://opengameart.org/content/the-free-firearm-sound-library) (CC0) ang putok ng mga baril, hiniwa ng `scripts/make-gunshots.py`. Sariling gawa ang mga agent, baril, galaw, icon at ibang tunog. Font: Saira Semi Condensed (OFL).
 
 ## Mga pinal na desisyon
 

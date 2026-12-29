@@ -1,317 +1,287 @@
-// Builds the visible map from the grid and bakes sun, shadow and ambient occlusion into vertex
-// colours once at load. At run time the whole map, scenery included, is one unlit draw call.
+// Draws a map: generated geometry, light baked by scripts/bake, and photographed surfaces.
+// The sun's own light is kept apart from the rest, so that bumps catch it and people can block it.
 import * as THREE from 'three';
-import { CELL, DOOR_HEIGHT, WALL_HEIGHT, cellHeight, raycastMap } from '../sim/map.ts';
+import { CELL, WALL_HEIGHT, cellHeight } from '../sim/map.ts';
 import type { GameMap } from '../sim/map.ts';
-import floorTex from './tex/floor.webp';
-import wallTex from './tex/wall.webp';
-import plasterTex from './tex/plaster.webp';
-import woodTex from './tex/wood.webp';
-import metalTex from './tex/metal.webp';
+import { LAYERS, SUN_DIR, buildGeometry } from './mapgeo.ts';
+import type { Geometry, MapGeometry } from './mapgeo.ts';
+import floorC from './tex/floor.webp'; import blockC from './tex/block.webp'; import plasterC from './tex/plaster.webp'; import woodC from './tex/wood.webp'; import metalC from './tex/metal.webp'; import roughC from './tex/rough.webp'; import siteC from './tex/site.webp';
+import floorN from './tex/floor-n.webp'; import blockN from './tex/block-n.webp'; import plasterN from './tex/plaster-n.webp'; import woodN from './tex/wood-n.webp'; import metalN from './tex/metal-n.webp'; import roughN from './tex/rough-n.webp'; import siteN from './tex/site-n.webp';
+import p0 from './gen/prop-0.webp'; import p0n from './gen/prop-0n.webp'; import p1 from './gen/prop-1.webp'; import p1n from './gen/prop-1n.webp'; import p2 from './gen/prop-2.webp'; import p2n from './gen/prop-2n.webp'; import p3 from './gen/prop-3.webp'; import p3n from './gen/prop-3n.webp'; import p4 from './gen/prop-4.webp'; import p4n from './gen/prop-4n.webp';
+import propBytes from './gen/props.bin'; import propTable from './gen/props.json';
+import skyImage from './gen/sky.webp';
+import aphelionLight from './gen/aphelion-light.webp'; import aphelionSun from './gen/aphelion-sun.webp'; import aphelionFar from './gen/aphelion-far.bin';
+import rangeLight from './gen/range-light.webp'; import rangeSun from './gen/range-sun.webp'; import rangeFar from './gen/range-far.bin';
 
-export const SUN = new THREE.Vector3(-0.42, 0.42, -0.78).normalize();
-const SUN_LIGHT = [1.02, 0.74, 0.48], SKY_LIGHT = [0.31, 0.39, 0.45], BOUNCE = [0.1, 0.075, 0.055];
+export const SUN = new THREE.Vector3(...SUN_DIR).normalize();
+const BAKED = {
+  Aphelion: { light: aphelionLight, sun: aphelionSun, far: aphelionFar },
+  'Aphelion range': { light: rangeLight, sun: rangeSun, far: rangeFar },
+} as Record<string, { light: string; sun: string; far: Uint8Array }>;
 
-type RGB = readonly [number, number, number];
-type V3 = readonly [number, number, number];
-const FLOOR = 0, BLOCK = 1, PLASTER = 2, WOOD = 3, METAL = 4;
-/** Metres covered by one repeat of each texture. */
-const REPEAT = [4, 4, 5, 2, 2];
+/** Shared by everything the sun lights. `shadow` is drawn each frame by shadows.ts. */
+export const sunlight = {
+  shadowMap: { value: null as THREE.Texture | null },
+  shadowMatrix: { value: new THREE.Matrix4() },
+  shadowOn: { value: 0 },
+};
 
-const STONE: RGB = [0.84, 0.79, 0.7], PALE: RGB = [0.9, 0.86, 0.78], DARK: RGB = [0.34, 0.37, 0.38], BRONZE: RGB = [0.7, 0.46, 0.24];
-const CRATE: RGB = [0.72, 0.52, 0.34], CRATE_EDGE: RGB = [0.42, 0.29, 0.19], SITE: RGB = [0.95, 0.68, 0.42];
+/** The sun, the sky's reflection, haze and the shadow of people. Used by the map and by the people in it. */
+export const LIGHT_GLSL = `
+  const vec3 SUN=vec3(${SUN.toArray().map((x) => x.toFixed(5)).join(',')}), SUN_COLOUR=vec3(2.1,1.66,1.18);
+  uniform highp sampler2DShadow shadowMap; uniform mat4 shadowMatrix; uniform float shadowOn;
+  float peopleShadow(vec3 p){
+    if(shadowOn<.5) return 1.;
+    vec3 s=(shadowMatrix*vec4(p,1.)).xyz;
+    if(any(lessThan(s,vec3(.004)))||any(greaterThan(s,vec3(.996)))) return 1.;
+    float t=0.; vec2 px=1./vec2(textureSize(shadowMap,0));
+    for(int i=0;i<9;i++){ vec2 o=vec2(float(i%3)-1.,float(i/3)-1.)*1.3; t+=texture(shadowMap,vec3(s.xy+o*px,s.z-.0012)); }
+    return t/9.;
+  }
+  vec3 skyGlow(float up){ return mix(vec3(.78,.70,.56),vec3(.34,.58,.66),smoothstep(-.1,.7,up)); }
+  /** ambient: light from everywhere but the sun. seen: how much of the sun reaches this point. */
+  vec3 shade(vec3 albedo,vec3 N,vec3 V,float rough,float metal,vec3 ambient,float seen){
+    float nl=max(dot(N,SUN),0.), nv=max(dot(N,V),.02); vec3 H=normalize(SUN+V); float nh=max(dot(N,H),0.), vh=max(dot(V,H),0.);
+    vec3 f0=mix(vec3(.04),albedo,metal), sun=SUN_COLOUR*seen;
+    float a=max(rough*rough,.03), a2=a*a, d=nh*nh*(a2-1.)+1., k=(rough+1.)*(rough+1.)*.125;
+    vec3 F=f0+(1.-f0)*pow(1.-vh,5.);
+    vec3 spec=F*(a2/(d*d))*.25/((nl*(1.-k)+k)*(nv*(1.-k)+k));
+    float open=clamp(dot(ambient,vec3(.33))*1.5,0.,1.);
+    vec3 Fr=f0+(max(vec3(1.-rough),f0)-f0)*pow(1.-nv,5.);
+    vec3 c=albedo*(1.-metal)*(ambient+sun*nl)+min(spec,vec3(6.))*sun*nl*.8;
+    return c+Fr*skyGlow(reflect(-V,N).y)*open*(1.-rough*.55);
+  }
+  vec3 haze(vec3 c,float far){ return mix(c,vec3(.80,.76,.64),1.-exp(-max(far-16.,0.)*.0052)); }`;
 
-/** Each part of the map has its own accent, so a glance at any wall tells you where you are. */
-interface Region { wall: RGB; accent: RGB }
-const WEST: Region = { wall: [0.85, 0.58, 0.43], accent: [0.86, 0.3, 0.17] };
-const EAST: Region = { wall: [0.52, 0.7, 0.68], accent: [0.09, 0.46, 0.48] };
-const MIDDLE: Region = { wall: [0.88, 0.79, 0.64], accent: [0.86, 0.6, 0.2] };
-function regionOf(map: GameMap, cx: number): Region {
-  if (!map.attackSpawns.length) return MIDDLE;
-  return cx < 12 ? WEST : cx > 23 ? EAST : MIDDLE;
+export interface Arena { group: THREE.Group; fences: THREE.Mesh; ready: Promise<void> }
+
+export function buildArena(map: GameMap): Arena {
+  const g = buildGeometry(map), baked = BAKED[map.name], group = new THREE.Group();
+  const light = picture(baked.light), sun = picture(baked.sun), decals = decalsOf(map), pictures = surfaces();
+  const uniforms = { ...sunlight, colours: pictures.map[0], normals: pictures.map[1], light: { value: light.texture }, sunMap: { value: sun.texture }, ...decals };
+  group.add(meshOf(g.solid, material(uniforms, 'LIGHTMAP')));
+  const near = g.far.position.length / 3;
+  g.far.light = new Float32Array(0);
+  group.add(meshOf(g.far, material(uniforms, 'VERTEX'), baked.far.subarray(0, near * 4)));
+  group.add(meshOf(propsOf(g), material({ ...uniforms, colours: pictures.props[0], normals: pictures.props[1] }, 'VERTEX', 'PROPS'), baked.far.subarray(near * 4)));
+  const fences = buildFences(map);
+  group.add(fences);
+  return { group, fences, ready: Promise.all([light.ready, sun.ready, pictures.ready]).then(() => undefined, () => undefined) };
 }
 
-class Baker {
-  readonly pos: number[] = []; readonly col: number[] = []; readonly uv: number[] = []; readonly index: number[] = [];
-  private map: GameMap;
-  private rays = hemisphere(8);
-  constructor(map: GameMap) { this.map = map; }
-
-  private light(x: number, y: number, z: number, n: THREE.Vector3, albedo: RGB, near: boolean): void {
-    const facing = Math.max(0, n.dot(SUN));
-    let sun = facing > 0 ? 1 : 0, open = 0.85;
-    if (near) {
-      if (facing > 0) {
-        sun = 0;
-        for (let i = 0; i < 4; i++) {
-          const jx = (i & 1 ? 1 : -1) * 0.022, jy = (i & 2 ? 1 : -1) * 0.022;
-          const d = DIR.set(SUN.x + jx, SUN.y + jy, SUN.z - jx).normalize();
-          if (!raycastMap(this.map, x, y, z, d.x, d.y, d.z, 40)) sun += 0.25;
-        }
-      }
-      const t = Math.abs(n.y) > 0.5 ? T.set(1, 0, 0) : T.set(0, 1, 0), b = B.crossVectors(n, t);
-      open = 0;
-      for (const [u, v, w] of this.rays) {
-        const dx = t.x * u + b.x * v + n.x * w, dy = t.y * u + b.y * v + n.y * w, dz = t.z * u + b.z * v + n.z * w;
-        const hit = raycastMap(this.map, x, y, z, dx, dy, dz, 5);
-        open += hit ? hit.t / 5 : 1;
-      }
-      open = 0.3 + 0.7 * (open / this.rays.length);
-    }
-    for (let c = 0; c < 3; c++) this.col.push(albedo[c] * (SUN_LIGHT[c] * facing * sun + SKY_LIGHT[c] * open + BOUNCE[c]));
-  }
-
-  /** A subdivided parallelogram: a corner plus two edges. `size` is the lighting detail in metres. */
-  face(o: V3, e1: V3, e2: V3, size: number, albedo: RGB, layer: number, near = true): void {
-    const n = new THREE.Vector3(...e1).cross(B2.set(...e2)).negate().normalize();
-    const a = Math.max(1, Math.round(Math.hypot(...e1) / size)), b = Math.max(1, Math.round(Math.hypot(...e2) / size)), base = this.pos.length / 3;
-    const flat = Math.abs(n.y) > 0.5, r = REPEAT[layer], alongX = Math.abs(n.z) > Math.abs(n.x);
-    const at = (k: 0 | 1 | 2, u: number, v: number) => o[k] + e1[k] * u + e2[k] * v;
-    for (let j = 0; j <= b; j++) for (let i = 0; i <= a; i++) {
-      const u = i / a, v = j / b, x = at(0, u, v), y = at(1, u, v), z = at(2, u, v);
-      this.pos.push(x, y, z);
-      this.uv.push(flat ? x / r : (alongX ? x : z) / r, flat ? z / r : y / r, layer);
-      // Sample a little inside the face, so corners do not start their rays inside a neighbour.
-      const s = 0.03, u2 = Math.min(1 - s, Math.max(s, u)), v2 = Math.min(1 - s, Math.max(s, v));
-      this.light(at(0, u2, v2) + n.x * 0.02, at(1, u2, v2) + n.y * 0.02, at(2, u2, v2) + n.z * 0.02, n, albedo, near);
-    }
-    for (let j = 0; j < b; j++) for (let i = 0; i < a; i++) {
-      const k = base + j * (a + 1) + i;
-      this.index.push(k, k + a + 1, k + 1, k + 1, k + a + 1, k + a + 2);
-    }
-  }
-
-  box(x0: number, y0: number, z0: number, x1: number, y1: number, z1: number, albedo: RGB, layer: number, size = 1, near = true): void {
-    const w = x1 - x0, h = y1 - y0, d = z1 - z0;
-    this.face([x0, y1, z0], [w, 0, 0], [0, 0, d], size, albedo, layer, near);
-    if (y0 > 0) this.face([x0, y0, z1], [w, 0, 0], [0, 0, -d], size, albedo, layer, near);
-    this.face([x0, y1, z1], [w, 0, 0], [0, -h, 0], size, albedo, layer, near);
-    this.face([x1, y1, z0], [-w, 0, 0], [0, -h, 0], size, albedo, layer, near);
-    this.face([x1, y1, z1], [0, 0, -d], [0, -h, 0], size, albedo, layer, near);
-    this.face([x0, y1, z0], [0, 0, d], [0, -h, 0], size, albedo, layer, near);
-  }
-
-  /** Scenery beyond the walls: any Three.js shape, lit but not shadowed. */
-  shape(g: THREE.BufferGeometry, albedo: RGB, layer: number): void {
-    const flat = g.index ? g.toNonIndexed() : g, p = flat.attributes.position, base = this.pos.length / 3;
-    flat.computeVertexNormals();
-    const n = flat.attributes.normal, v = new THREE.Vector3();
-    for (let i = 0; i < p.count; i++) {
-      this.pos.push(p.getX(i), p.getY(i), p.getZ(i));
-      this.uv.push((p.getX(i) + p.getZ(i)) / 6, p.getY(i) / 6, layer);
-      this.light(0, 0, 0, v.fromBufferAttribute(n, i), albedo, false);
-      this.index.push(base + i);
-    }
-  }
-}
-const DIR = new THREE.Vector3(), T = new THREE.Vector3(), B = new THREE.Vector3(), B2 = new THREE.Vector3();
-const scaled = (c: RGB, k: number): RGB => [c[0] * k, c[1] * k, c[2] * k];
-
-export function buildMapMesh(map: GameMap): THREE.Mesh {
-  const bake = new Baker(map);
-  const letter = (cx: number, cz: number) => (cx < 0 || cz < 0 || cx >= map.width || cz >= map.depth ? '#' : map.cells[cz * map.width + cx]);
-  /** Stable pseudo-random number per cell, for small variation. */
-  const vary = (cx: number, cz: number) => { const n = Math.sin(cx * 127.1 + cz * 311.7) * 43758.5; return n - Math.floor(n); };
-
-  for (let cz = 0; cz < map.depth; cz++) for (let cx = 0; cx < map.width; cx++) {
-    const h = cellHeight(map, cx, cz), ch = letter(cx, cz), x = cx * CELL, z = cz * CELL, region = regionOf(map, cx);
-    const crate = ch === '1' || ch === '2', wall = ch === '#';
-    // Wall tops can never be seen from inside, so they are not drawn.
-    if (h < WALL_HEIGHT) {
-      const colour = ch === 'A' || ch === 'B' ? SITE : crate ? CRATE : ch === 'h' ? scaled(region.accent, 1.05) : /[uvp]/.test(ch) ? PALE : scaled(STONE, 0.97 + vary(cx, cz) * 0.06);
-      bake.face([x, h, z], [CELL, 0, 0], [0, 0, CELL], h === 0 ? 0.25 : 0.5, colour, crate ? WOOD : ch === 'h' ? METAL : FLOOR);
-    }
-    if (ch === 'n') doorway(bake, map, cx, cz, region);
-    if (h === 0) continue;
-
-    const side = (dx: number, dz: number, ox: number, oz: number, ex: number, ez: number) => {
-      const inside = cx + dx >= 0 && cz + dz >= 0 && cx + dx < map.width && cz + dz < map.depth;
-      const low = inside ? cellHeight(map, cx + dx, cz + dz) : h;
-      if (low >= h) return;
-      /** A band of this side between two heights, optionally standing proud of it. */
-      const band = (top: number, bottom: number, colour: RGB, layer: number, out = 0, from = 0, to = 1, size = 0.5) => {
-        if (top <= bottom) return;
-        bake.face([ox + dx * out + ex * from, top, oz + dz * out + ez * from], [ex * (to - from), 0, ez * (to - from)], [0, bottom - top, 0], size, colour, layer);
-      };
-      if (wall) {
-        const own = regionOf(map, cx + dx);
-        band(4.35, Math.max(low, 0.5), own.wall, BLOCK);
-        band(0.5, low, DARK, PLASTER);
-        band(4.62, 4.35, own.accent, PLASTER);
-        band(h, 4.62, PALE, PLASTER, 0.14);
-        bake.face([ox + dx * 0.14, 4.62, oz + dz * 0.14], [ex, 0, ez], [-dx * 0.14, 0, -dz * 0.14], 1, scaled(PALE, 0.6), PLASTER);
-        if (vary(cx * 3 + dx, cz * 3 + dz) < 0.2 && low === 0) {
-          band(3.75, 2.55, PALE, PLASTER, 0.02, 0.3, 0.7); band(3.62, 2.68, [0.1, 0.14, 0.16], PLASTER, 0.03, 0.345, 0.655);
-        }
-      } else if (ch === 'o') {
-        band(h, Math.max(low, 0.4), BRONZE, METAL); band(0.4, low, DARK, PLASTER);
-        band(3.3, 3.15, scaled(BRONZE, 1.6), METAL, 0.02); band(1.6, 1.45, scaled(BRONZE, 1.6), METAL, 0.02);
-      } else if (crate) {
-        for (let y = h; y > low + 0.01; y -= 1) {
-          const bottom = Math.max(low, y - 1);
-          band(y, bottom, scaled(CRATE, 0.92 + vary(cx, cz + y) * 0.16), WOOD);
-          band(y, y - 0.1, CRATE_EDGE, WOOD, 0.012, 0, 1, 1); band(bottom + 0.1, bottom, CRATE_EDGE, WOOD, 0.012, 0, 1, 1);
-          for (const s of [0, 0.475, 0.95]) band(y, bottom, CRATE_EDGE, WOOD, 0.014, s, s + 0.05, 1);
-        }
-      } else band(h, low, ch === 'h' ? region.accent : PALE, ch === 'h' ? METAL : BLOCK);
-    };
-    side(0, 1, x, z + CELL, CELL, 0);
-    side(0, -1, x + CELL, z, -CELL, 0);
-    side(1, 0, x + CELL, z + CELL, 0, -CELL);
-    side(-1, 0, x, z, 0, CELL);
-  }
-  scenery(bake, map);
-
-  const g = new THREE.BufferGeometry();
-  g.setAttribute('position', new THREE.Float32BufferAttribute(bake.pos, 3));
-  // Light can exceed 1 before it is multiplied by the texture, so keep it at half scale in 16 bits.
-  g.setAttribute('color', new THREE.BufferAttribute(Uint16Array.from(bake.col, (c) => Math.min(65535, c * 32767)), 3, true));
-  g.setAttribute('uvw', new THREE.Float32BufferAttribute(bake.uv, 3));
-  g.setIndex(bake.index);
-  const mesh = new THREE.Mesh(g, surface());
+function meshOf(g: Geometry, m: THREE.Material, light?: Uint8Array): THREE.Mesh {
+  const b = new THREE.BufferGeometry();
+  b.setAttribute('position', new THREE.BufferAttribute(g.position, 3));
+  b.setAttribute('normal', new THREE.BufferAttribute(Int8Array.from(g.normal, (x) => Math.round(x * 127)), 3, true));
+  b.setAttribute('color', new THREE.BufferAttribute(Uint16Array.from(g.color, (x) => Math.min(65535, x * 16384)), 3, true));
+  b.setAttribute('uvw', new THREE.BufferAttribute(g.uvw, 3));
+  if (light) b.setAttribute('baked', new THREE.BufferAttribute(light, 4, true)); else b.setAttribute('at', new THREE.BufferAttribute(g.light, 2));
+  b.setIndex(new THREE.BufferAttribute(g.index, 1));
+  const mesh = new THREE.Mesh(b, m);
   mesh.matrixAutoUpdate = false;
   return mesh;
 }
 
-function doorway(bake: Baker, map: GameMap, cx: number, cz: number, region: Region): void {
-  const x = cx * CELL, z = cz * CELL, D = DOOR_HEIGHT, out = 0.1;
-  const same = (a: number, b: number) => map.cells[b * map.width + a] === 'n';
-  bake.face([x, D, z + CELL], [CELL, 0, 0], [0, 0, -CELL], 0.5, scaled(PALE, 0.9), PLASTER);
-  const front = (o: V3, e: V3, nx: number, nz: number) => {
-    const at = (y: number, k: number): V3 => [o[0] + nx * k, y, o[2] + nz * k];
-    bake.face(at(WALL_HEIGHT, 0), e, [0, D + 0.3 - WALL_HEIGHT, 0], 0.5, region.wall, BLOCK);
-    bake.face(at(D + 0.3, out), e, [0, -0.3, 0], 0.5, region.accent, PLASTER);
-    bake.face(at(D, out), e, [-nx * out, 0, -nz * out], 1, scaled(region.accent, 0.6), PLASTER);
-    bake.face([o[0], D + 0.3, o[2]], e, [nx * out, 0, nz * out], 1, region.accent, PLASTER);
-    bake.face(at(WALL_HEIGHT, 0.14), e, [0, -0.38, 0], 1, PALE, PLASTER);
-  };
-  if (!same(cx, cz + 1)) front([x, 0, z + CELL], [CELL, 0, 0], 0, 1);
-  if (!same(cx, cz - 1)) front([x + CELL, 0, z], [-CELL, 0, 0], 0, -1);
-  if (!same(cx + 1, cz)) front([x + CELL, 0, z + CELL], [0, 0, -CELL], 1, 0);
-  if (!same(cx - 1, cz)) front([x, 0, z], [0, 0, CELL], -1, 0);
-}
-
-/** Things past the walls that nobody can reach: a landmark for each side and hills all around. */
-function scenery(bake: Baker, map: GameMap): void {
-  const w = map.width * CELL, d = map.depth * CELL;
-  const put = (g: THREE.BufferGeometry, x: number, y: number, z: number, c: RGB, layer = PLASTER) => bake.shape(g.translate(x, y, z), c, layer);
-  for (let i = 0; i < 26; i++) {
-    const a = (i / 26) * Math.PI * 2, far = 62 + ((i * 37) % 23), tall = 9 + ((i * 53) % 17), wide = 13 + ((i * 29) % 9);
-    const haze = 0.55 + ((i * 17) % 10) / 45;
-    put(new THREE.CylinderGeometry(wide * 0.45, wide, tall, 7, 1), w / 2 + Math.cos(a) * far, tall / 2 - 1, d / 2 + Math.sin(a) * far, [0.86 * haze, 0.66 * haze, 0.55 * haze], BLOCK);
+/** Every prop of a map as one mesh, in the order the baker saw them. */
+function propsOf(g: MapGeometry): Geometry {
+  type Model = { scale: number; span: number; at: number; vertices: number; index: number };
+  const models = propTable.models as Record<string, Model>, total = { v: 0, i: 0 };
+  for (const p of g.props) { total.v += models[p.kind].vertices; total.i += models[p.kind].index; }
+  const out: Geometry = { position: new Float32Array(total.v * 3), normal: new Float32Array(total.v * 3), color: new Float32Array(total.v * 3).fill(1), uvw: new Float32Array(total.v * 3), light: new Float32Array(0), index: new Uint32Array(total.i) };
+  const data = new DataView(propBytes.buffer, propBytes.byteOffset, propBytes.byteLength), n = new THREE.Vector3();
+  let v = 0, i = 0;
+  for (const p of g.props) {
+    const m = models[p.kind], c = Math.cos(p.yaw), s = Math.sin(p.yaw), [sx, sy, sz] = p.scale, k = m.scale / 32767;
+    for (let j = 0; j < m.vertices; j++) {
+      const o = m.at + j * 14, x = data.getInt16(o, true) * k * sx, y = data.getInt16(o + 2, true) * k * sy, z = data.getInt16(o + 4, true) * k * sz, w = (v + j) * 3;
+      out.position[w] = p.at[0] + c * x + s * z; out.position[w + 1] = p.at[1] + y; out.position[w + 2] = p.at[2] - s * x + c * z;
+      n.set(data.getInt8(o + 6) / sx, data.getInt8(o + 7) / sy, data.getInt8(o + 8) / sz).normalize();
+      out.normal[w] = c * n.x + s * n.z; out.normal[w + 1] = n.y; out.normal[w + 2] = -s * n.x + c * n.z;
+      out.uvw[w] = (data.getUint16(o + 10, true) / 65535) * m.span; out.uvw[w + 1] = (data.getUint16(o + 12, true) / 65535) * m.span; out.uvw[w + 2] = data.getUint8(o + 9);
+    }
+    const at = m.at + m.vertices * 14;
+    for (let j = 0; j < m.index; j++) out.index[i++] = data.getUint16(at + j * 2, true) + v;
+    v += m.vertices;
   }
-  if (!map.attackSpawns.length) return;
-  // West: the observatory dome, over A.
-  put(new THREE.CylinderGeometry(7.5, 7.5, 9, 28, 1), -7, 4.5, 14, WEST.wall, BLOCK);
-  put(new THREE.CylinderGeometry(7.9, 7.9, 0.7, 28, 1), -7, 9.2, 14, WEST.accent);
-  put(new THREE.SphereGeometry(7.4, 28, 12, 0, Math.PI * 2, 0, Math.PI / 2), -7, 9.5, 14, PALE);
-  put(new THREE.BoxGeometry(6, 7.4, 1.6), -4.4, 12.6, 14, [0.12, 0.17, 0.19]);
-  // East: the signal tower, over B.
-  put(new THREE.CylinderGeometry(2.1, 3.1, 24, 10, 1), w + 6, 12, 18, EAST.wall, BLOCK);
-  put(new THREE.CylinderGeometry(3.6, 2.6, 1.6, 10, 1), w + 6, 24.6, 18, PALE);
-  put(new THREE.CylinderGeometry(1.7, 1.7, 2.6, 10, 1), w + 6, 26.6, 18, EAST.accent, METAL);
-  put(new THREE.ConeGeometry(2.6, 3, 10, 1), w + 6, 29.4, 18, BRONZE, METAL);
-  // North: a great ring that frames the eclipse from the attackers' side.
-  put(new THREE.TorusGeometry(8, 0.55, 8, 40), w / 2, 12, -14, BRONZE, METAL);
-  put(new THREE.BoxGeometry(5, 5, 3), w / 2, 2.4, -14, PALE, BLOCK);
+  return out;
 }
 
-function hemisphere(n: number): V3[] {
-  return Array.from({ length: n }, (_, i) => {
-    const r = Math.sqrt((i + 0.5) / n), a = i * 2.39996;
-    return [r * Math.cos(a), r * Math.sin(a), Math.sqrt(1 - r * r)] as const;
-  });
+// --- pictures -------------------------------------------------------------------------------------
+
+async function pixels(src: string, size: number): Promise<Uint8ClampedArray> {
+  const img = new Image();
+  img.src = src;
+  await img.decode();
+  const c = document.createElement('canvas');
+  c.width = c.height = size;
+  const g = c.getContext('2d', { willReadFrequently: true })!;
+  g.drawImage(img, 0, 0, size, size);
+  return g.getImageData(0, 0, size, size).data;
 }
-
-// --- material -------------------------------------------------------------------------------------
-
-let shared: THREE.ShaderMaterial | null = null;
-/** Baked light times a neutral detail texture, plus a little haze. Every surface shares it. */
-function surface(): THREE.ShaderMaterial {
-  if (shared) return shared;
-  const S = 512, sources = [floorTex, wallTex, plasterTex, woodTex, metalTex];
-  const data = new Uint8Array(S * S * sources.length).fill(128); // plain until the pictures decode
-  const tex = new THREE.DataArrayTexture(data, S, S, sources.length);
-  tex.format = THREE.RedFormat; tex.unpackAlignment = 1;
-  tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
-  tex.magFilter = THREE.LinearFilter; tex.minFilter = THREE.LinearMipmapLinearFilter;
-  tex.generateMipmaps = true; tex.anisotropy = 4; tex.needsUpdate = true;
-  void Promise.all(sources.map(async (src, layer) => {
-    const img = new Image();
-    img.src = src;
-    await img.decode();
+function picture(src: string): { texture: THREE.Texture; ready: Promise<void> } {
+  const img = new Image(), texture = new THREE.Texture(img);
+  texture.flipY = false; texture.generateMipmaps = false; texture.minFilter = THREE.LinearFilter;
+  img.src = src;
+  return { texture, ready: img.decode().then(() => { texture.needsUpdate = true; }) };
+}
+function stack(size: number, sources: readonly (string | ((g: CanvasRenderingContext2D, size: number) => void))[], srgb: boolean): { texture: THREE.DataArrayTexture; ready: Promise<void> } {
+  const data = new Uint8Array(size * size * 4 * sources.length).fill(srgb ? 168 : 128), texture = new THREE.DataArrayTexture(data, size, size, sources.length);
+  texture.wrapS = texture.wrapT = THREE.RepeatWrapping;
+  texture.magFilter = THREE.LinearFilter; texture.minFilter = THREE.LinearMipmapLinearFilter;
+  texture.generateMipmaps = true; texture.anisotropy = 8;
+  if (srgb) texture.colorSpace = THREE.SRGBColorSpace;
+  for (let i = 3; i < data.length; i += 4) data[i] = 255;
+  texture.needsUpdate = true;
+  const ready = Promise.all(sources.map(async (s, layer) => {
+    if (typeof s === 'string') { data.set(await pixels(s, size), layer * size * size * 4); return; }
     const c = document.createElement('canvas');
-    c.width = c.height = S;
+    c.width = c.height = size;
     const g = c.getContext('2d', { willReadFrequently: true })!;
-    g.drawImage(img, 0, 0);
-    const px = g.getImageData(0, 0, S, S).data;
-    for (let i = 0; i < S * S; i++) data[layer * S * S + i] = px[i * 4];
-  })).then(() => { tex.needsUpdate = true; }, () => { /* plain surfaces still play fine */ });
-
-  shared = new THREE.ShaderMaterial({
-    glslVersion: THREE.GLSL3,
-    uniforms: { detail: { value: tex } },
-    vertexShader: `
-      in vec3 color; in vec3 uvw; out vec3 vLight; out vec3 vUvw; out float vFar;
-      void main(){ vLight=color*2.; vUvw=uvw; vec4 p=modelViewMatrix*vec4(position,1.); vFar=-p.z; gl_Position=projectionMatrix*p; }`,
-    fragmentShader: `
-      precision highp sampler2DArray;
-      uniform sampler2DArray detail; in vec3 vLight; in vec3 vUvw; in float vFar; out vec4 outColor;
-      void main(){
-        float t=texture(detail,vec3(vUvw.xy,floor(vUvw.z+.5))).r*2.;
-        vec3 c=vLight*pow(t,1.5);
-        c=mix(c,vec3(.80,.66,.54),1.-exp(-max(vFar-12.,0.)*.0045));
-        outColor=vec4(c,1.);
-        outColor=linearToOutputTexel(outColor);
-      }`,
-  });
-  return shared;
+    s(g, size);
+    data.set(g.getImageData(0, 0, size, size).data, layer * size * size * 4);
+  })).then(() => { texture.needsUpdate = true; });
+  return { texture, ready };
 }
 
-/** Painted letters on the sites, signs on the walls, the sundial in the middle, and the prep fences. */
-export function buildMarkings(map: GameMap): { letters: THREE.Group; fences: THREE.Mesh } {
-  const letters = new THREE.Group();
-  const paint = (w: number, h: number, metres: number, draw: (g: CanvasRenderingContext2D) => void): THREE.Mesh => {
-    const c = document.createElement('canvas');
-    c.width = w; c.height = h;
-    draw(c.getContext('2d')!);
-    const t = new THREE.CanvasTexture(c);
-    t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 4;
-    const m = new THREE.Mesh(new THREE.PlaneGeometry(metres, (metres * h) / w), new THREE.MeshBasicMaterial({ map: t, transparent: true, opacity: 0.85, depthWrite: false }));
-    letters.add(m);
-    return m;
-  };
-  const write = (g: CanvasRenderingContext2D, s: string, x: number, y: number, size: number) => {
-    g.font = `600 ${size}px Saira, sans-serif`; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText(s, x, y);
-  };
-  for (const s of ['A', 'B']) {
-    const cells = [...map.cells].flatMap((c, i) => (c === s ? [i] : []));
-    if (!cells.length) continue;
-    const m = paint(256, 256, 4.4, (g) => {
-      g.strokeStyle = g.fillStyle = '#fff6e6'; g.lineWidth = 9;
-      g.beginPath(); g.arc(128, 128, 118, 0, 7); g.stroke(); write(g, s, 128, 138, 190);
-    });
-    const mean = (f: (i: number) => number) => (cells.reduce((a, i) => a + f(i), 0) / cells.length + 0.5) * CELL;
-    m.rotation.x = -Math.PI / 2;
-    m.position.set(mean((i) => i % map.width), 0.015, mean((i) => Math.floor(i / map.width)));
-  }
+let detail = 1024;
+/** Must be set before the first map is built. */
+export function useSmallTextures(): void { detail = 512; }
+
+type Slot = { value: THREE.Texture };
+let shared: { map: [Slot, Slot]; props: [Slot, Slot]; ready: Promise<void> } | null = null;
+function surfaces(): NonNullable<typeof shared> {
+  if (shared) return shared;
+  const flat = (g: CanvasRenderingContext2D, s: number) => { g.fillStyle = 'rgb(128,128,225)'; g.fillRect(0, 0, s, s); };
+  const mapC = stack(detail, [floorC, blockC, plasterC, woodC, metalC, roughC, siteC, banner, sign], true), mapN = stack(detail, [floorN, blockN, plasterN, woodN, metalN, roughN, siteN, flat, flat], false);
+  const propC = stack(512, [p0, p1, p2, p3, p4], true), propN = stack(512, [p0n, p1n, p2n, p3n, p4n], false);
+  if (LAYERS.length !== 9) throw new Error('map layers and pictures differ');
+  return (shared = { map: [{ value: mapC.texture }, { value: mapN.texture }], props: [{ value: propC.texture }, { value: propN.texture }], ready: Promise.all([mapC.ready, mapN.ready, propC.ready, propN.ready]).then(() => undefined) });
+}
+
+/** Ink is where the picture is see-through: the shader fills it with a pale colour. */
+function ink(g: CanvasRenderingContext2D, draw: () => void): void { g.globalCompositeOperation = 'destination-out'; g.fillStyle = g.strokeStyle = '#000'; draw(); g.globalCompositeOperation = 'source-over'; }
+function eclipse(g: CanvasRenderingContext2D, x: number, y: number, r: number): void {
+  g.lineWidth = r * 0.11;
+  g.beginPath(); g.arc(x, y, r * 0.56, 0, 7); g.stroke();
+  g.beginPath(); g.arc(x, y, r * 0.4, 0.5, 3.6); g.arc(x + r * 0.1, y - r * 0.16, r * 0.34, 3.4, 0.7, true); g.fill();
+  for (let i = 0; i < 16; i++) { const a = (i / 16) * Math.PI * 2, l = i % 2 ? 0.8 : 1; g.lineWidth = r * (i % 2 ? 0.05 : 0.085); g.beginPath(); g.moveTo(x + Math.cos(a) * r * 0.7, y + Math.sin(a) * r * 0.7); g.lineTo(x + Math.cos(a) * r * l, y + Math.sin(a) * r * l); g.stroke(); }
+}
+function banner(g: CanvasRenderingContext2D, s: number): void {
+  g.fillStyle = 'rgb(168,168,168)'; g.fillRect(0, 0, s, s);
+  for (let i = 0; i < 9; i++) { const x = ((i + 0.5) / 9) * s, w = s / 9, f = g.createLinearGradient(x - w / 2, 0, x + w / 2, 0); f.addColorStop(0, 'rgba(0,0,0,.2)'); f.addColorStop(0.5, 'rgba(255,255,255,.1)'); f.addColorStop(1, 'rgba(0,0,0,.2)'); g.fillStyle = f; g.fillRect(x - w / 2, 0, w, s); }
+  g.fillStyle = 'rgba(0,0,0,.12)'; for (let y = 0; y < s; y += 4) g.fillRect(0, y, s, 1);
+  ink(g, () => { g.save(); g.scale(1, 0.486); eclipse(g, s / 2, s * 0.86, s * 0.36); g.restore(); g.fillRect(0, s * 0.955, s, s * 0.045); g.fillRect(s * 0.07, 0, s * 0.02, s); g.fillRect(s * 0.91, 0, s * 0.02, s); });
+}
+function sign(g: CanvasRenderingContext2D, s: number): void {
+  g.fillStyle = 'rgb(168,168,168)'; g.fillRect(0, 0, s, s);
+  ink(g, () => { g.save(); g.scale(0.24, 1); write(g, '←  A        B  →', s / 2 / 0.24, s * 0.55, s * 0.72); g.restore(); });
+}
+function write(g: CanvasRenderingContext2D, text: string, x: number, y: number, size: number): void { g.font = `600 ${size}px Saira, sans-serif`; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText(text, x, y); }
+
+/** Paint on the ground: the two site letters and the sundial in the middle. The floor's own shader lays them down. */
+function decalsOf(map: GameMap): { paint: Slot; spots: { value: THREE.Vector4[] } } {
+  const c = document.createElement('canvas'), S = 512, g = c.getContext('2d')!;
+  c.width = S * 3; c.height = S;
+  g.fillStyle = g.strokeStyle = '#fff';
+  const spots = [0, 1, 2].map(() => new THREE.Vector4(0, 0, -1, 0));
+  ['A', 'B'].forEach((s, i) => {
+    const cells = [...map.cells].flatMap((ch, k) => (ch === s ? [k] : []));
+    if (!cells.length) return;
+    g.lineWidth = 16; g.beginPath(); g.arc(S * (i + 0.5), S / 2, S * 0.46, 0, 7); g.stroke();
+    g.lineWidth = 5; g.beginPath(); g.arc(S * (i + 0.5), S / 2, S * 0.42, 0, 7); g.stroke(); write(g, s, S * (i + 0.5), S * 0.545, S * 0.72);
+    const mean = (f: (k: number) => number) => (cells.reduce((a, k) => a + f(k), 0) / cells.length + 0.5) * CELL;
+    spots[i].set(mean((k) => k % map.width), mean((k) => Math.floor(k / map.width)), 2.3, i);
+  });
   const pillar = map.cells.indexOf('o');
   if (pillar >= 0) {
-    const dial = paint(512, 512, 11.6, (g) => {
-      g.translate(256, 256); g.strokeStyle = '#6d4a26'; g.lineWidth = 7;
-      for (const r of [248, 176]) { g.beginPath(); g.arc(0, 0, r, 0, 7); g.stroke(); }
-      for (let i = 0; i < 24; i++) { g.save(); g.rotate((i / 24) * Math.PI * 2); g.lineWidth = i % 2 ? 4 : 10; g.beginPath(); g.moveTo(0, i % 2 ? 214 : 184); g.lineTo(0, 240); g.stroke(); g.restore(); }
-    });
-    dial.rotation.x = -Math.PI / 2;
-    dial.position.set((pillar % map.width) * CELL + CELL, 0.014, Math.floor(pillar / map.width) * CELL + CELL);
-    // Signs: position on a south-facing wall, and what it says.
-    const signs: [number, number, string][] = [[36, 44.13, '←  A      B  →']];
-    for (const [x, z, label] of signs) {
-      const m = paint(512, 128, 3.4, (g) => { g.fillStyle = '#14282e'; write(g, label, 256, 70, 92); });
-      m.position.set(x, 4.16, z);
-    }
+    g.save(); g.translate(S * 2.5, S / 2); g.lineWidth = 6;
+    for (const r of [0.485, 0.35]) { g.beginPath(); g.arc(0, 0, S * r, 0, 7); g.stroke(); }
+    for (let i = 0; i < 48; i++) { g.save(); g.rotate((i / 48) * Math.PI * 2); g.lineWidth = i % 4 ? 2.5 : 9; g.beginPath(); g.moveTo(0, S * (i % 4 ? 0.43 : 0.37)); g.lineTo(0, S * 0.465); g.stroke(); g.restore(); }
+    g.restore();
+    spots[2].set((pillar % map.width) * CELL + CELL, Math.floor(pillar / map.width) * CELL + CELL, 5.9, 2);
   }
+  const t = new THREE.CanvasTexture(c);
+  t.flipY = false; t.anisotropy = 8;
+  return { paint: { value: t }, spots: { value: spots } };
+}
 
+function material(uniforms: Record<string, { value: unknown }>, ...flags: string[]): THREE.ShaderMaterial {
+  return new THREE.ShaderMaterial({
+    uniforms, defines: Object.fromEntries(flags.map((f) => [f, 1])),
+    vertexShader: `
+      attribute vec3 color; attribute vec3 uvw;
+      varying vec3 vTint, vUvw, vP, vN;
+      #ifdef LIGHTMAP
+        attribute vec2 at; varying vec2 vAt;
+      #else
+        attribute vec4 baked; varying vec4 vBaked;
+      #endif
+      void main(){
+        vTint=color*4.; vUvw=uvw; vP=position; vN=normal;
+        #ifdef LIGHTMAP
+          vAt=at;
+        #else
+          vBaked=vec4(baked.rgb*baked.rgb*4.,baked.a);
+        #endif
+        gl_Position=projectionMatrix*viewMatrix*vec4(position,1.);
+      }`,
+    fragmentShader: `
+      precision highp sampler2DArray;
+      uniform sampler2DArray colours, normals; uniform sampler2D light, sunMap, paint; uniform vec4 spots[3];
+      varying vec3 vTint, vUvw, vP, vN;
+      #ifdef LIGHTMAP
+        varying vec2 vAt;
+      #else
+        varying vec4 vBaked;
+      #endif
+      ${LIGHT_GLSL}
+      void main(){
+        vec3 N=normalize(vN), view=cameraPosition-vP; float far=length(view); vec3 V=view/far;
+        float layer=floor(vUvw.z+.5);
+        #ifdef PROPS
+          if(layer>200.){ gl_FragColor=vec4(vec3(1.,.72,.42)*1.5,1.); }
+          else {
+        #endif
+        vec4 c=texture(colours,vec3(vUvw.xy,layer)); vec3 q=texture(normals,vec3(vUvw.xy,layer)).rgb;
+        #ifdef PROPS
+          vec3 albedo=c.rgb; float rough=.72, metal=0.; vec2 tilt=(q.xy*2.-1.);
+        #else
+          // A slow wander in brightness hides the repeat of the pictures.
+          float wander=texture(colours,vec3(vP.xz*.021+vP.y*.013,2.)).g*2.5;
+          vec3 albedo=vTint*c.rgb*2.5*mix(.86,1.1,smoothstep(.75,1.25,wander)); float rough=clamp(q.b*1.05,.2,1.), metal=layer==4.?.55:0.; vec2 tilt=(q.xy*2.-1.)*(layer==5.?.8:1.15);
+          albedo=mix(vec3(.74,.67,.54),albedo,c.a);
+          if(N.y>.9&&vP.y<.05&&layer!=4.) for(int i=0;i<3;i++){
+            vec2 d=(vP.xz-spots[i].xy)/max(spots[i].z,.01);
+            if(spots[i].z>0.&&max(abs(d.x),abs(d.y))<1.){
+              float a=texture(paint,vec2((d.x*.5+.5+float(i))/3.,d.y*.5+.5)).a, wear=smoothstep(.55,.95,c.g*2.5);
+              albedo=mix(albedo,i==2?vec3(.34,.2,.09):vec3(.74,.67,.56),a*(.35+.55*wear));
+            }
+          }
+        #endif
+        // Tangent frame from the slope of the texture coordinates on screen.
+        vec3 px=dFdx(vP), py=dFdy(vP); vec2 ux=dFdx(vUvw.xy), uy=dFdy(vUvw.xy);
+        vec3 a=cross(py,N), b=cross(N,px), T=a*ux.x+b*uy.x, B=a*ux.y+b*uy.y; float m=max(dot(T,T),dot(B,B));
+        vec3 M=N;
+        if(m>0.){ m=inversesqrt(m); M=normalize(N+(T*tilt.x-B*tilt.y)*m*exp(-far*.03)); }
+        #ifdef LIGHTMAP
+          vec3 ambient=texture(light,vAt).rgb; ambient*=ambient*4.; float seen=texture(sunMap,vAt).r;
+        #else
+          vec3 ambient=vBaked.rgb; float seen=vBaked.a;
+        #endif
+        ambient*=1.+.55*(M.y-N.y)+.35*dot(M-N,V);
+        if(seen>.01&&dot(N,SUN)>0.) seen*=peopleShadow(vP); else seen=0.;
+        gl_FragColor=vec4(haze(shade(albedo,M,V,rough,metal,ambient,seen),far),1.);
+        #ifdef PROPS
+          }
+        #endif
+        #include <tonemapping_fragment>
+        #include <colorspace_fragment>
+      }`,
+  });
+}
+
+/** The orange curtains that hold both teams back before a round. */
+function buildFences(map: GameMap): THREE.Mesh {
   const pos: number[] = [], zone = (cx: number, cz: number) => /[tc]/i.test(map.cells[cz * map.width + cx] ?? '#');
   const wall = (x0: number, z0: number, x1: number, z1: number) => {
     const h = 2.6;
@@ -328,35 +298,42 @@ export function buildMarkings(map: GameMap): { letters: THREE.Group; fences: THR
   const g = new THREE.BufferGeometry();
   g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
   const fences = new THREE.Mesh(g, new THREE.MeshBasicMaterial({ color: '#ff8a5c', transparent: true, opacity: 0.34, side: THREE.DoubleSide, depthWrite: false }));
-  return { letters, fences };
+  return fences;
 }
 
-/** Sky gradient with the eclipse that gives the game its name. */
+/** A photographed sky, with the eclipse that gives the game its name drawn over it. */
 export function buildSky(): THREE.Mesh {
+  const sky = picture(skyImage);
+  sky.texture.wrapS = THREE.RepeatWrapping;
   const m = new THREE.ShaderMaterial({
     side: THREE.BackSide, depthWrite: false, depthTest: false,
-    uniforms: { sun: { value: SUN } },
+    uniforms: { sky: { value: sky.texture } },
     vertexShader: 'varying vec3 d; void main(){ d=position; vec4 p=projectionMatrix*mat4(mat3(modelViewMatrix))*vec4(position,1.); gl_Position=p.xyww; }',
     fragmentShader: `
-      uniform vec3 sun; varying vec3 d;
+      uniform sampler2D sky; varying vec3 d;
+      const vec3 sun=vec3(${SUN.toArray().map((x) => x.toFixed(5)).join(',')});
       void main(){
-        vec3 v=normalize(d); float h=max(v.y,0.);
-        vec3 c=mix(vec3(.93,.70,.52),vec3(.42,.60,.62),smoothstep(0.,.32,h));
-        c=mix(c,vec3(.10,.26,.32),smoothstep(.2,.95,h));
+        vec3 v=normalize(d);
+        vec2 at=vec2(atan(v.z,v.x)/6.2831853+.5,clamp(acos(clamp(v.y,-1.,1.))/1.5707963,0.,.997));
+        vec3 c=textureLod(sky,at,0.).rgb; c*=c*3.*1.15;
         float a=acos(clamp(dot(v,sun),-1.,1.));
         vec3 s=normalize(cross(sun,vec3(0.,1.,0.))), u=cross(s,sun);
-        float t=atan(dot(v,u),dot(v,s));
-        float R=.085, o=max(a-R,0.);
-        float ray=.75+.25*sin(t*5.+1.)*sin(t*3.)+.12*sin(t*17.);
-        c+=vec3(1.,.72,.42)*(exp(-o*26./ray)*.95+exp(-o*5.)*.28);
-        c=mix(c,vec3(1.,.96,.86),smoothstep(.007,.0,abs(a-R)));
-        c=mix(c,vec3(.07,.13,.16),smoothstep(R,R-.003,a));
+        float t=atan(dot(v,u),dot(v,s)), R=.075, o=max(a-R,0.);
+        // Corona: long soft streamers around a thin bright ring, and a bead where the sun is about to return.
+        float ray=.62+.2*sin(t*2.+.6)+.14*sin(t*5.+1.)*sin(t*3.)+.07*sin(t*23.)+.05*sin(t*41.+2.);
+        c*=mix(.13,1.,smoothstep(.03,1.2,a)); // the day dims around the covered sun
+        c+=vec3(1.,.80,.55)*(exp(-o*13./ray)*1.5+exp(-o*4.6)*.2);
+        c+=vec3(1.,.93,.8)*3.*smoothstep(.006,.0,abs(a-R));
+        c=mix(c,vec3(.012,.02,.026),smoothstep(R,R-.0025,a));
+        vec3 bead=normalize(sun+s*.053+u*.053); float b=acos(clamp(dot(v,bead),-1.,1.));
+        c+=vec3(1.,.94,.82)*(exp(-b*95.)*5.+exp(-b*18.)*.45*step(R,a));
         gl_FragColor=vec4(c,1.);
+        #include <tonemapping_fragment>
         #include <colorspace_fragment>
       }`,
   });
-  const sky = new THREE.Mesh(new THREE.SphereGeometry(10, 32, 20), m);
-  sky.frustumCulled = false;
-  sky.renderOrder = -1;
-  return sky;
+  const mesh = new THREE.Mesh(new THREE.SphereGeometry(10, 32, 20), m);
+  mesh.frustumCulled = false;
+  mesh.renderOrder = -1;
+  return mesh;
 }

@@ -16,7 +16,9 @@ import { Fighters, Flare, GroundGuns } from './fighters.ts';
 import type { Pose } from './fighters.ts';
 import { icon } from './icons.ts';
 import { Input } from './input.ts';
-import { buildMapMesh, buildMarkings, buildSky, SUN } from './mapmesh.ts';
+import { SUN, buildArena, buildSky, useSmallTextures } from './mapmesh.ts';
+import { Shadows } from './shadows.ts';
+import type { Arena } from './mapmesh.ts';
 import { Minimap } from './minimap.ts';
 import { NetGame } from '../net/client.ts';
 import type { Heard } from '../net/protocol.ts';
@@ -30,7 +32,7 @@ const FOV = 70, ME = 0;
 const QUALITY = { low: { ratio: 1, density: 0.45 }, medium: { ratio: 1.5, density: 0.7 }, high: { ratio: 2, density: 1 } };
 type Quality = keyof typeof QUALITY;
 
-const settings = { sensitivity: 1, volume: 0.7, quality: 'medium' as Quality, skill: 0, agent: 0, name: '' };
+const settings = { sensitivity: 1, volume: 0.7, quality: (matchMedia('(pointer: coarse)').matches ? 'low' : 'medium') as Quality, skill: 0, agent: 0, name: '' };
 try {
   const saved = JSON.parse(localStorage.getItem('solaris.settings') ?? '{}');
   if (saved.sensitivity >= 0.1 && saved.sensitivity <= 5) settings.sensitivity = saved.sensitivity;
@@ -44,8 +46,10 @@ try {
 const stage = $('stage');
 const renderer = new THREE.WebGLRenderer({ canvas: $<HTMLCanvasElement>('view'), antialias: true, powerPreference: 'high-performance' });
 renderer.autoClear = false;
+renderer.toneMapping = THREE.NeutralToneMapping;
 const scene = new THREE.Scene(), camera = new THREE.PerspectiveCamera(FOV, 1, 0.05, 120);
 const effects = new Effects(), gun = new ViewModel(), sound = new Sound(), input = new Input(stage), flare = new Flare(), ground = new GroundGuns(), fx = new SkillFx(), minimap = new Minimap($<HTMLCanvasElement>('map'));
+const shadows = new Shadows();
 const sunLight = new THREE.DirectionalLight('#ffd9b0', 2.2);
 sunLight.position.copy(SUN);
 scene.add(buildSky(), effects.group, flare.group, ground.group, fx.group, sunLight, new THREE.HemisphereLight('#d3e6e8', '#a08670', 2.1));
@@ -53,7 +57,6 @@ camera.rotation.order = 'YXZ';
 
 // --- the current game -----------------------------------------------------------------------------
 
-interface Arena { group: THREE.Group; fences: THREE.Mesh }
 /** Baking a map takes a moment, so each is built once and kept. */
 let bakeTime = 0;
 const arenas = new Map<GameMap, Arena>();
@@ -61,8 +64,7 @@ function arenaOf(map: GameMap): Arena {
   let a = arenas.get(map);
   if (!a) {
     const start = performance.now();
-    const { letters, fences } = buildMarkings(map);
-    a = { group: new THREE.Group().add(buildMapMesh(map), letters, fences), fences };
+    a = buildArena(map);
     arenas.set(map, a);
     bakeTime = performance.now() - start;
   }
@@ -637,7 +639,7 @@ function frame(now: number): void {
   const menu = !playing && !document.body.classList.contains('paused');
   showcase(menu, dt);
   const animate = playing ? dt : 0;
-  if (targets) for (const p of world.players) if (p.id) targets.update(p, poses[p.id].x, poses[p.id].y, poses[p.id].z, animate);
+  if (targets) for (const p of world.players) if (p.id) targets.update(world.map, p, poses[p.id].x, poses[p.id].y, poses[p.id].z, animate);
   if (fighters) fighters.group.visible = !menu;
   flare.group.visible = !menu;
   fighters?.update(world, poses, me.team, watching, animate);
@@ -653,6 +655,9 @@ function frame(now: number): void {
   lastYaw = input.yaw; lastPitch = input.pitch;
   hud(dt);
 
+  if (menu) model!.light(world.map, model!.at.x, 0, model!.at.z, dt); else gun.light(world.map, camera, dt);
+  shadows.on = settings.quality !== 'low';
+  shadows.draw(renderer, scene, camera);
   renderer.clear();
   renderer.render(scene, camera);
   if (me.alive && me.scope < 0.6 && !menu) { renderer.clearDepth(); renderer.render(gun.scene, gun.camera); }
@@ -677,6 +682,7 @@ function watchFps(real: number): void {
 
 touchMode();
 useCoarseBodies(settings.quality === 'low');
+if (settings.quality === 'low') useSmallTextures();
 resize();
 startGame('match');
 drawKit();

@@ -27,7 +27,7 @@ export const BODY = {
   eyeCrouch: 0.98,
   /** Head centre sits this far above the eye line. */
   headAboveEye: 0.05,
-  headRadius: 0.21,
+  headRadius: 0.165,
   bodyRadius: 0.26,
 } as const;
 

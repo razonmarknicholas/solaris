@@ -10,7 +10,7 @@ const save = (t: string): void => { try { sessionStorage.setItem(KEY, t); } catc
 export async function serverHere(): Promise<{ players: number } | null> {
   if (!location.protocol.startsWith('http')) return null;
   try {
-    const r = await fetch('status', { signal: AbortSignal.timeout(4000) });
+    const r = await fetch('status', { signal: AbortSignal.timeout(20000) });
     const s = r.ok ? await r.json() as { solaris?: number; players?: number } : {};
     return s.solaris === PROTOCOL ? { players: s.players ?? 0 } : null;
   } catch { return null; }
