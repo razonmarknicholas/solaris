@@ -1,0 +1,84 @@
+// All sound is synthesised here: click, body, weight and tail, mixed into one compressor.
+export class Sound {
+  private ctx: AudioContext | null = null;
+  private out!: GainNode;
+  private noise!: AudioBuffer;
+  private level = 0.7;
+
+  /** Must first be called from a click or tap. */
+  start(): void {
+    if (!this.ctx) {
+      try { this.ctx = new AudioContext({ latencyHint: 'interactive' }); } catch { return; }
+      const c = this.ctx, squash = c.createDynamicsCompressor();
+      squash.threshold.value = -16; squash.ratio.value = 6; squash.attack.value = 0.002; squash.release.value = 0.12;
+      this.out = c.createGain();
+      this.out.connect(squash).connect(c.destination);
+      this.noise = c.createBuffer(1, c.sampleRate, c.sampleRate);
+      const d = this.noise.getChannelData(0);
+      for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1;
+      this.setVolume(this.level);
+    }
+    void this.ctx.resume();
+  }
+
+  setVolume(v: number): void { this.level = v; if (this.ctx) this.out.gain.value = v * v; }
+
+  private hiss(type: BiquadFilterType, from: number, to: number, len: number, gain: number, delay = 0, q = 0.8): void {
+    const c = this.ctx;
+    if (!c) return;
+    const t = c.currentTime + delay, src = c.createBufferSource(), f = c.createBiquadFilter(), g = c.createGain();
+    src.buffer = this.noise;
+    f.type = type; f.Q.value = q;
+    f.frequency.setValueAtTime(from, t); f.frequency.exponentialRampToValueAtTime(to, t + len);
+    g.gain.setValueAtTime(gain, t); g.gain.exponentialRampToValueAtTime(0.0005, t + len);
+    src.connect(f).connect(g).connect(this.out);
+    src.start(t, Math.random() * 0.5, len);
+  }
+
+  private tone(type: OscillatorType, from: number, to: number, len: number, gain: number, delay = 0): void {
+    const c = this.ctx;
+    if (!c) return;
+    const t = c.currentTime + delay, o = c.createOscillator(), g = c.createGain();
+    o.type = type;
+    o.frequency.setValueAtTime(from, t); o.frequency.exponentialRampToValueAtTime(to, t + len);
+    g.gain.setValueAtTime(gain, t); g.gain.exponentialRampToValueAtTime(0.0005, t + len);
+    o.connect(g).connect(this.out);
+    o.start(t); o.stop(t + len);
+  }
+
+  shot(slot: number): void {
+    const j = 0.94 + Math.random() * 0.12;
+    if (slot === 0) {
+      this.hiss('highpass', 5200, 3000, 0.014, 0.9);
+      this.hiss('lowpass', 4200 * j, 420, 0.13, 1.1);
+      this.tone('triangle', 170 * j, 46, 0.12, 0.95);
+      this.hiss('bandpass', 900, 260, 0.42, 0.16, 0.03);
+    } else {
+      this.hiss('highpass', 6000, 3600, 0.012, 0.8);
+      this.hiss('bandpass', 2300 * j, 600, 0.1, 1.3);
+      this.tone('triangle', 230 * j, 70, 0.09, 0.7);
+      this.hiss('bandpass', 1300, 380, 0.3, 0.1, 0.03);
+    }
+  }
+
+  hit(head: boolean): void {
+    if (head) { this.tone('sine', 1900, 1750, 0.16, 0.4); this.tone('sine', 2850, 2700, 0.1, 0.2); } else this.tone('square', 520, 300, 0.05, 0.13);
+  }
+
+  kill(streak: number): void {
+    const root = 392 * 2 ** ([0, 2, 4, 7, 9, 12][Math.min(5, streak - 1)] / 12);
+    this.tone('triangle', root, root, 0.34, 0.34, 0.04);
+    this.tone('triangle', root * 1.5, root * 1.5, 0.42, 0.24, 0.1);
+  }
+
+  step(): void { this.hiss('lowpass', 520 + Math.random() * 200, 140, 0.07, 0.3); }
+  jump(): void { this.hiss('bandpass', 500, 900, 0.09, 0.12); }
+  land(speed: number): void { this.hiss('lowpass', 480, 90, 0.13, Math.min(0.8, speed * 0.1)); }
+  dry(): void { this.hiss('bandpass', 3200, 2500, 0.03, 0.4, 0, 4); }
+  equip(): void { this.hiss('bandpass', 1500, 2600, 0.06, 0.25, 0.05, 3); this.click(0.2); }
+  reload(seconds: number): void { this.click(seconds * 0.16); this.click(seconds * 0.58, 0.6); this.click(seconds * 0.79); this.click(seconds * 0.85, 0.55); }
+  private click(delay: number, gain = 0.4): void {
+    this.hiss('bandpass', 2700, 1500, 0.035, gain, delay, 3);
+    this.tone('triangle', 260, 120, 0.04, gain * 0.5, delay);
+  }
+}

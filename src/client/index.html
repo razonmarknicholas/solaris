@@ -1,0 +1,125 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Solaris</title>
+<meta name="claude:search" content="Solaris, a first-person tactical shooter prototype that runs in the browser. Move, counter-strafe and shoot practice targets with a rifle and a pistol in a sunlit block-out range under an eclipse. Works with mouse and keyboard or touch. Also: FPS game, aim trainer, shooting range.">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<style>
+/*FONTS*/
+:root{color-scheme:dark;--ink:#14282e;--bone:#f7efe0;--hot:#ff6238}
+*{box-sizing:border-box;-webkit-user-select:none;user-select:none;-webkit-tap-highlight-color:transparent}
+html,body{margin:0;height:100%;overflow:hidden;background:var(--ink);color:var(--bone);font:500 16px/1.4 Saira,system-ui,sans-serif;overscroll-behavior:none}
+#stage,#view{position:fixed;inset:0;width:100%;height:100%;touch-action:none}
+.playing:not(.touch) #stage{cursor:none}
+#hud{position:fixed;inset:0;pointer-events:none;font-variant-numeric:tabular-nums;text-shadow:0 1px 3px #0b1a1fb0}
+body:not(.playing) #hud{display:none}
+#cross,#marker{position:absolute;left:50%;top:50%}
+#cross i{position:absolute;background:#fff;box-shadow:0 0 0 1px #0009}
+#cross i:nth-child(1){width:2px;height:7px;left:-1px;bottom:var(--g)}
+#cross i:nth-child(2){width:2px;height:7px;left:-1px;top:var(--g)}
+#cross i:nth-child(3){height:2px;width:7px;top:-1px;right:var(--g)}
+#cross i:nth-child(4){height:2px;width:7px;top:-1px;left:var(--g)}
+#marker{width:26px;height:26px;margin:-13px;opacity:0;--c:#fff;transform:rotate(45deg)}
+#marker::before,#marker::after{content:"";position:absolute;inset:12px 0;background:linear-gradient(90deg,var(--c) 32%,transparent 0 68%,var(--c) 0)}
+#marker::after{transform:rotate(90deg)}
+#marker.head,#marker.kill{--c:var(--hot)}
+#marker.hit,#marker.head{animation:pop .2s}
+#marker.kill{animation:pop .4s}
+@keyframes pop{0%{opacity:1;scale:1.5}40%{opacity:1;scale:1}100%{opacity:0;scale:1}}
+#kill{position:absolute;left:0;right:0;top:62%;text-align:center;font-weight:600;font-size:22px;opacity:0}
+#kill.show{animation:rise 1.1s}
+@keyframes rise{0%{opacity:0;translate:0 8px}12%,70%{opacity:1;translate:0}100%{opacity:0}}
+#stats,#arms,#fps{background:#14282ec7;padding:8px 14px}
+#stats{position:absolute;left:16px;top:16px;display:flex;gap:22px;margin:0}
+#stats div{display:flex;flex-direction:column-reverse}
+#stats dt{font-size:13px;opacity:.85}
+#stats dd{margin:0;font-weight:600;font-size:24px;line-height:1.1}
+#fps{position:absolute;right:16px;top:16px;font-size:14px}
+#fps:empty{display:none}
+#arms{position:absolute;right:16px;bottom:16px;min-width:150px;text-align:right;line-height:1}
+#gun{font-size:16px}
+#ammo{font-weight:600;font-size:56px}
+#mag{font-size:20px;opacity:.85}
+#note{position:absolute;right:0;bottom:calc(100% + 6px);padding:6px 14px;background:#14282ec7;font-size:15px;color:#ffc4b2}
+#note:empty{display:none}
+#menu{position:fixed;inset:0;display:flex;align-items:center;overflow:auto;background:linear-gradient(90deg,#14282ef5 0,#14282ee0 min(400px,60%),#14282e00 min(860px,120%))}
+.playing #menu{display:none}
+#panel{width:min(400px,100%);margin:auto 0;padding:24px 28px 24px clamp(20px,5vw,64px);box-sizing:content-box}
+h1{margin:0;font-size:clamp(44px,9vh,76px);line-height:.95;font-weight:600;letter-spacing:-.02em}
+#panel>p{margin:6px 0 20px;max-width:34ch}
+button,input{font:inherit;color:inherit}
+#play{width:100%;min-height:54px;border:0;background:var(--hot);color:#1d0d07;font-weight:600;font-size:20px;cursor:pointer}
+#play:hover{background:#ff7b57}
+:focus-visible{outline:2px solid var(--bone);outline-offset:3px}
+.row{display:grid;grid-template-columns:96px 1fr 48px;align-items:center;gap:12px;min-height:44px}
+.row output{text-align:right;font-variant-numeric:tabular-nums}
+input[type=range]{width:100%;height:32px;margin:0;accent-color:var(--hot);cursor:pointer}
+fieldset{border:0;margin:4px 0 14px;padding:0;display:grid;grid-template-columns:96px repeat(3,1fr);align-items:center}
+legend{display:contents}
+fieldset label{position:relative;text-align:center;line-height:40px;background:#ffffff17;cursor:pointer}
+fieldset input{position:absolute;opacity:0;inset:0;margin:0}
+fieldset label:has(:checked){background:var(--bone);color:var(--ink);font-weight:600}
+fieldset label:has(:focus-visible){outline:2px solid var(--bone);outline-offset:2px}
+#keys{margin:0;display:grid;grid-template-columns:1fr 1fr;gap:4px 18px;font-size:15px}
+#keys div{display:flex;justify-content:space-between;gap:10px}
+#keys dt{opacity:.8}
+#keys dd{margin:0;font-weight:600;white-space:nowrap}
+#hint{display:none;margin:0;font-size:15px}
+.touch #keys{display:none}.touch #hint{display:block}
+#reset{margin-top:14px;padding:0;min-height:44px;background:none;border:0;text-decoration:underline;text-underline-offset:4px;cursor:pointer;font-size:15px}
+#pad{display:none}
+.playing.touch #pad{display:block}
+#pad button{position:fixed;border-radius:50%;width:58px;height:58px;padding:0;border:2px solid #fff9;background:#14282e59;font-size:13px;font-weight:600;touch-action:none}
+#pad button:active,#pad button.on{background:#fffd;color:var(--ink)}
+#pad #t-fire{right:96px;bottom:92px;width:84px;height:84px;font-size:17px;background:#ff623899;border-color:#fff}
+#t-jump{right:24px;bottom:150px}#t-crouch{right:24px;bottom:78px}#t-reload{right:196px;bottom:84px}#t-swap{right:186px;bottom:158px}
+#pad #t-pause{right:12px;top:12px;width:48px;height:48px}
+.touch #fps{right:72px}.touch #arms{right:auto;left:50%;translate:-50%;bottom:10px;text-align:center}.touch #ammo{font-size:32px}.touch #note{right:50%;translate:50%}
+#stick{position:fixed;left:96px;top:calc(100% - 110px);width:112px;height:112px;margin:-56px;border-radius:50%;border:2px solid #fff7;opacity:.6;pointer-events:none}
+#stick.on{opacity:1}
+#knob{position:absolute;inset:32px;border-radius:50%;background:#fffb}
+#turn{display:none}
+@media (orientation:portrait){.playing.touch #turn{display:grid;place-content:center;text-align:center;position:fixed;inset:0 0 auto;padding:10px;background:var(--ink)}}
+@media (max-height:560px){#menu{align-items:flex-start}#panel>p{margin-bottom:10px}}
+</style>
+</head>
+<body>
+<div id="stage">
+  <canvas id="view"></canvas>
+  <div id="pad">
+    <div id="stick"><div id="knob"></div></div>
+    <button id="t-fire" data-act="fire">Fire</button>
+    <button id="t-jump" data-act="jump">Jump</button>
+    <button id="t-crouch" data-act="crouch">Crouch</button>
+    <button id="t-reload" data-act="reload">Reload</button>
+    <button id="t-swap" data-act="swap">Swap</button>
+    <button id="t-pause" data-act="pause" aria-label="Pause">II</button>
+  </div>
+</div>
+<div id="hud">
+  <div id="cross"><i></i><i></i><i></i><i></i></div><div id="marker"></div><div id="kill"></div>
+  <dl id="stats"><div><dt>Kills</dt><dd id="s-kills">0</dd></div><div><dt>Accuracy</dt><dd id="s-acc">–</dd></div><div><dt>Headshots</dt><dd id="s-head">–</dd></div></dl>
+  <div id="fps"></div>
+  <div id="arms"><div id="note"></div><div id="gun"></div><span id="ammo"></span> <span id="mag"></span></div>
+</div>
+<div id="turn">Turn your phone sideways to play</div>
+<main id="menu"><div id="panel">
+  <h1>Solaris</h1>
+  <p>Practice range. Stop before you shoot, and pull down as the rifle climbs.</p>
+  <button id="play">Play</button>
+  <div class="row"><label for="sens">Sensitivity</label><input id="sens" type="range" min="0.1" max="4" step="0.05"><output id="sens-out"></output></div>
+  <div class="row"><label for="vol">Volume</label><input id="vol" type="range" min="0" max="1" step="0.05"><output id="vol-out"></output></div>
+  <fieldset><legend><span>Graphics</span></legend><label><input type="radio" name="quality" value="low">Low</label><label><input type="radio" name="quality" value="medium">Medium</label><label><input type="radio" name="quality" value="high">High</label></fieldset>
+  <dl id="keys">
+    <div><dt>Move</dt><dd>W A S D</dd></div><div><dt>Shoot</dt><dd>Left click</dd></div>
+    <div><dt>Walk</dt><dd>Shift</dd></div><div><dt>Reload</dt><dd>R</dd></div>
+    <div><dt>Crouch</dt><dd>C</dd></div><div><dt>Weapons</dt><dd>1, 2, wheel</dd></div>
+    <div><dt>Jump</dt><dd>Space</dd></div><div><dt>Menu</dt><dd>Esc</dd></div>
+  </dl>
+  <p id="hint">Left thumb moves, right thumb aims. You can keep aiming while holding Fire.</p>
+  <button id="reset">Reset stats and bullet holes</button>
+</div></main>
+<script type="module">/*GAME*/</script>
+</body>
+</html>
