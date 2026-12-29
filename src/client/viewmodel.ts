@@ -5,7 +5,8 @@ import { GLOW } from './palette.ts';
 import type { GameMap } from '../sim/map.ts';
 import type { Player } from '../sim/world.ts';
 import type { Skill } from '../sim/agents.ts';
-import { HOLDS, KIND, Probe, modelMaterial, part, personMaterial } from './models.ts';
+import { HOLDS, Hand, KIND, Probe, modelMaterial, part, personMaterial } from './models.ts';
+import type { Fingers } from './models.ts';
 import { Particles, RING, STAR, STREAK } from './particles.ts';
 
 interface Gun { root: THREE.Group; mag: THREE.Object3D; slide: THREE.Object3D }
@@ -54,6 +55,7 @@ export class ViewModel {
   private yawKick = new Spring(300, 22); private lean = new Spring(60, 12); private air = new Spring(90, 13); private low = new Spring(120, 18); private landRoll = new Spring(140, 12);
   private slideBack = 0; private flashLeft = 0; private bob = 0; private bobAmount = 0; private clock = 0; private held = -1;
   private ult = false; private swapFrom = -1;
+  private hands: Hand[][] = []; private fingersL: Fingers = [1, 1, 1, 1, 1]; private fingersR: Fingers = [1, 1, 1, 1, 1];
   private inspecting = 0; private ejectLater = 0; private castAim: Skill['aim'] = 'now';
   private hold = new Spring(140, 19);
   private shells: { mesh: THREE.Mesh; age: number; from: boolean; v: THREE.Vector3; spin: THREE.Vector3 }[] = [];
@@ -189,7 +191,8 @@ export class ViewModel {
     if (this.worn !== p.agent) {
       this.worn = p.agent;
       (this.mat.uniforms.tint.value as THREE.Color[])[KIND.glow].set(GLOW[p.agent]);
-      this.left.geometry = this.right.geometry = part(`arm${p.agent}`);
+      const hands = this.hands[p.agent] ??= [new Hand(p.agent), new Hand(p.agent)];
+      this.left.geometry = hands[0].geometry; this.right.geometry = hands[1].geometry;
       this.left.material = this.right.material = this.skins[p.agent] ??= personMaterial(p.agent, '#fff', true);
     }
     let held = p.guns[p.slot];
@@ -310,6 +313,20 @@ export class ViewModel {
       this.right.rotation.set(both * 0.6 - this.rig.rotation.x * both, -this.rig.rotation.y * both, both * 0.5 - this.rig.rotation.z * both);
     } else this.right.rotation.set(0, 0, 0);
     this.right.visible = true;
+    // Fingers. The gun hand holds the grip with the trigger finger lighter; the other hand holds the front of the gun,
+    // cups a skill, opens wide as it lets go, lies flat to sweep, or closes into a fist.
+    const both = this.ult && c > 0 ? curve(c, [[0, 0], [0.25, 1], [0.7, 1], [1, 0]]) : 0;
+    const wantR: Fingers = both > 0 ? mixF(GRIP_R, CUP, both) : GRIP_R;
+    let wantL: Fingers = mixF(toMag > 0.5 || toSlide > 0.5 ? PINCH : SUPPORT, CUP, k);
+    if (c > 0) {
+      const at = { throw: 0.45, spot: 0.32, wall: 0.4, now: 0.38 }[this.castAim];
+      const pose = this.castAim === 'now' ? (this.ult ? CUP : FIST) : this.castAim === 'wall' ? FLAT : c < at ? (this.castAim === 'throw' ? CLUTCH : CUP) : SPREAD;
+      wantL = mixF(wantL, pose, curve(c, [[0, 0], [0.12, 1], [0.85, 1], [1, 0]]));
+    }
+    const rate = Math.min(1, dt * 22);
+    for (let i = 0; i < 5; i++) { this.fingersL[i] += (wantL[i] - this.fingersL[i]) * rate; this.fingersR[i] += (wantR[i] - this.fingersR[i]) * rate; }
+    const hands = this.hands[p.agent];
+    if (hands) { hands[0].pose(this.fingersL); hands[1].pose(this.fingersR); }
     // Undo the gun's own turn so the hand keeps its pose while the gun drops away.
     const off = Math.min(1, k + (c > 0 ? 1 : 0));
     this.left.rotation.x += ox - this.rig.rotation.x * off; this.left.rotation.z += oz - this.rig.rotation.z * off; this.left.rotation.y -= this.rig.rotation.y * off;
@@ -351,6 +368,11 @@ export class ViewModel {
     }
   }
 }
+/** Finger poses, thumb first. 1 is the grip the hand was sculpted around. */
+const GRIP_R: Fingers = [1, 0.72, 1.05, 1.08, 1.1], SUPPORT: Fingers = [0.8, 0.85, 0.9, 0.95, 1], PINCH: Fingers = [0.7, 0.75, 0.85, 1, 1.1];
+const CUP: Fingers = [0.2, 0.35, 0.4, 0.45, 0.5], SPREAD: Fingers = [-0.15, -0.1, -0.08, -0.05, 0], FLAT: Fingers = [0.05, 0.05, 0.05, 0.08, 0.1];
+const FIST: Fingers = [1.05, 1.25, 1.25, 1.25, 1.25], CLUTCH: Fingers = [0.6, 0.75, 0.8, 0.85, 0.9];
+const mixF = (a: Fingers, b: Fingers, k: number): Fingers => a.map((x, i) => x + (b[i] - x) * k) as Fingers;
 const ORB: Record<string, string> = { dash: '#ff9a4a', flash: '#fff3d0', overdrive: '#ffb347', smoke: '#9c86ff', fire: '#ff7a35', eclipse: '#7f6bff', mend: '#7ff0b0', barrier: '#4fd0cb', revive: '#ffe08a', radar: '#59e0d8', shock: '#b69cff', sunfall: '#ffc861' };
 const WHITE = new THREE.Color('#fff'), SHELLS = 10, INSPECT = 2.6, PORT = new THREE.Vector3();
 /** The gun stays down for the first part of a cast, then comes back up. */

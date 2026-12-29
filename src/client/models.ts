@@ -52,7 +52,7 @@ export function part(name: string): THREE.BufferGeometry {
   return g;
 }
 
-interface PersonPart { scale: number; at: number; vertices: number; index: number; turn?: number[] }
+interface PersonPart { scale: number; at: number; vertices: number; index: number; turn?: number[]; knuckles?: number[][] }
 /** An agent (bent by bones) or an agent's arm (stiff), from scripts/bake/people.py. */
 function person(name: string): THREE.BufferGeometry {
   const m = (peopleTable as Record<string, PersonPart>)[name], n = m.vertices, k = m.scale / 32767, d = new DataView(peopleBytes.buffer, peopleBytes.byteOffset + m.at, n * 16 + m.index * 2);
@@ -70,6 +70,7 @@ function person(name: string): THREE.BufferGeometry {
   g.setAttribute('normal', new THREE.BufferAttribute(normal, 3, true));
   g.setAttribute('uv', new THREE.BufferAttribute(uv, 2, true));
   if (!m.turn) { g.setAttribute('skinIndex', new THREE.BufferAttribute(bone, 4)); g.setAttribute('skinWeight', new THREE.BufferAttribute(weight, 4, true)); }
+  else { g.userData.knuckle = bone; g.userData.weight = weight; g.userData.knuckles = m.knuckles ?? []; }
   g.setIndex(new THREE.BufferAttribute(index, 1));
   return g;
 }
@@ -90,8 +91,16 @@ export function personMaterial(agent: number, team: string, view = false): THREE
       #include <common>
       #include <skinning_pars_vertex>
       uniform mat3 turn; varying vec2 vUv; varying vec3 vP; varying mat3 vTurn;
+      #ifdef VIEW
+        attribute vec4 bend;
+        mat3 quat(vec4 q){ vec3 a=q.xyz*2.; vec3 b=q.xyz*a; float xy=q.x*a.y, xz=q.x*a.z, yz=q.y*a.z, wx=q.w*a.x, wy=q.w*a.y, wz=q.w*a.z;
+          return mat3(1.-b.y-b.z, xy+wz, xz-wy, xy-wz, 1.-b.x-b.z, yz+wx, xz+wy, yz-wx, 1.-b.x-b.y); }
+      #endif
       void main(){
         vUv=uv; mat3 bent=turn;
+        #ifdef VIEW
+          bent=quat(bend)*turn;
+        #endif
         #include <beginnormal_vertex>
         #include <skinbase_vertex>
         #include <skinnormal_vertex>
@@ -226,4 +235,65 @@ export function modelMaterial(team: string, glow: string, view = false): THREE.S
         #include <colorspace_fragment>
       }`,
   });
+}
+
+/** How much each finger is closed, thumb first: 0 open and flat, 1 the grip it was sculpted for, a little more is a fist. */
+export type Fingers = [thumb: number, index: number, middle: number, ring: number, pinky: number];
+
+/**
+ * The player's own hand, with fingers that bend. The arm comes open from the baker with its knuckles;
+ * each frame the corners are moved on the CPU (a few thousand), and each corner's turn goes to the shader for its normal.
+ */
+export class Hand {
+  readonly geometry: THREE.BufferGeometry;
+  private rest: Float32Array; private restN: Float32Array; private knuckle: Uint8Array; private weight: Uint8Array;
+  private joints: number[][]; private last = '';
+  private M = Array.from({ length: 16 }, () => new THREE.Matrix4());
+  private Q = Array.from({ length: 16 }, () => new THREE.Quaternion());
+  constructor(agent: number) {
+    const src = part(`arm${agent}`);
+    this.geometry = src.clone();
+    this.rest = Float32Array.from(src.attributes.position.array as ArrayLike<number>);
+    const n = src.attributes.normal; this.restN = new Float32Array(n.count * 3);
+    for (let i = 0; i < n.count; i++) { this.restN[i * 3] = n.getX(i); this.restN[i * 3 + 1] = n.getY(i); this.restN[i * 3 + 2] = n.getZ(i); }
+    this.geometry.setAttribute('position', new THREE.BufferAttribute(Float32Array.from(this.rest), 3));
+    this.geometry.setAttribute('normal', new THREE.BufferAttribute(Float32Array.from(this.restN), 3));
+    this.geometry.setAttribute('bend', new THREE.BufferAttribute(new Float32Array(n.count * 4), 4));
+    this.knuckle = src.userData.knuckle; this.weight = src.userData.weight; this.joints = src.userData.knuckles;
+    this.pose([1, 1, 1, 1, 1]);
+  }
+
+  /** Close the fingers this far. Cheap when nothing changed. */
+  pose(f: Fingers): void {
+    const key = f.map((x) => x.toFixed(2)).join();
+    if (key === this.last || this.joints.length < 15) return;
+    this.last = key;
+    const R = new THREE.Matrix4(), T = new THREE.Matrix4(), p = new THREE.Vector3(), ax = new THREE.Vector3(), q = new THREE.Quaternion();
+    for (let finger = 0; finger < 5; finger++) {
+      for (let i = 0; i < 3; i++) {
+        const k = finger * 3 + i, [x, y, z, a, b, c, grip] = this.joints[k];
+        ax.set(a, b, c); q.setFromAxisAngle(ax, grip * f[finger] * (i === 0 && finger > 0 ? 1 : 1));
+        const parent = i === 0 ? null : this.M[k - 1];
+        // Turn about where the knuckle is now, after the ones before it.
+        p.set(x, y, z); if (parent) p.applyMatrix4(parent);
+        R.makeRotationFromQuaternion(q); T.makeTranslation(p.x, p.y, p.z);
+        this.M[k].copy(T).multiply(R).multiply(T.makeTranslation(-p.x, -p.y, -p.z));
+        if (parent) this.M[k].multiply(parent);
+        this.Q[k].copy(q); if (i > 0) this.Q[k].multiply(this.Q[k - 1]);
+      }
+    }
+    this.M[15].identity(); this.Q[15].identity();
+    const pos = this.geometry.attributes.position.array as Float32Array, nor = this.geometry.attributes.normal.array as Float32Array, bend = this.geometry.attributes.bend.array as Float32Array;
+    const v = new THREE.Vector3(), u = new THREE.Vector3(), w0 = new THREE.Vector3(), qa = new THREE.Quaternion();
+    for (let i = 0, n = this.rest.length / 3; i < n; i++) {
+      const a = this.knuckle[i * 4], b = this.knuckle[i * 4 + 1], wa = this.weight[i * 4] / 255, wb = 1 - wa;
+      v.fromArray(this.rest, i * 3); u.copy(v).applyMatrix4(this.M[a]).multiplyScalar(wa);
+      if (wb > 0.004) u.add(w0.copy(v).applyMatrix4(this.M[b]).multiplyScalar(wb));
+      u.toArray(pos, i * 3);
+      qa.copy(this.Q[a]); if (wb > 0.004) qa.slerp(this.Q[b], wb);
+      v.fromArray(this.restN, i * 3).applyQuaternion(qa).toArray(nor, i * 3);
+      bend[i * 4] = qa.x; bend[i * 4 + 1] = qa.y; bend[i * 4 + 2] = qa.z; bend[i * 4 + 3] = qa.w;
+    }
+    this.geometry.attributes.position.needsUpdate = this.geometry.attributes.normal.needsUpdate = this.geometry.attributes.bend.needsUpdate = true;
+  }
 }

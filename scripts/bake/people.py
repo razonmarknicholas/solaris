@@ -21,7 +21,7 @@ from PIL import Image
 from scipy.ndimage import gaussian_filter, map_coordinates
 from scipy.spatial import cKDTree
 
-from human import ARM, FORE, FORE_B, HEAD_B, SHOULDER, UPPER, UPPER_B, Base, rest
+from human import ARM, FORE, FORE_B, HEAD_B, KNUCKLES, SHOULDER, UPPER, UPPER_B, Base, bend, rest
 from models import surface, thin, join
 
 A = lambda *v: np.array(v, float)
@@ -47,13 +47,13 @@ class Body:
     """Distance to a shaped human, and which part of it is nearest, on a grid."""
 
     def __init__(self, base, shape, head_scale=1.0):
-        self.base = base; v = base.shape(**shape); self.P, self.W, _ = rest(base, v, head_scale=head_scale)
+        self.base = base; v = base.shape(**shape); self.P, self.W, _, self.Wf, self.joints = rest(base, v, head_scale=head_scale)
         G = base.G.astype(str); self.skin = G == 'body'; F, FT = base.F[self.skin], base.FT[self.skin]
         k = [(a, b) for a in (0.1, 0.5, 0.9) for b in (0.1, 0.5, 0.9)]
         corner = np.array([[(1 - a) * (1 - b), a * (1 - b), a * b, (1 - a) * b] for a, b in k])
         Q = self.P[F]; S = np.einsum('kc,fcx->fkx', corner, Q).reshape(-1, 3); n = np.cross(Q[:, 2] - Q[:, 0], Q[:, 3] - Q[:, 1]); n /= np.linalg.norm(n, axis=1, keepdims=True) + 1e-12
         self.uv = np.einsum('kc,fcx->fkx', corner, base.T[FT]).reshape(-1, 2); self.N = np.repeat(n, 9, 0); self.S = S
-        self.w = np.einsum('kc,fcx->fkx', corner, self.W[F]).reshape(-1, 14)
+        self.w = np.einsum('kc,fcx->fkx', corner, self.W[F]).reshape(-1, 14); self.wf = np.einsum('kc,fcx->fkx', corner, self.Wf[F]).reshape(-1, self.Wf.shape[1])
         if (np.einsum('ij,ij->i', self.N, S - A(0, 1.0, 0)) > 0).mean() < 0.4: self.N *= -1
         self.tree = cKDTree(S); self.lo, self.h = A(-0.52, -0.06, -0.24), 0.0055; self.n = (np.array([1.04, 1.74, 0.46]) / self.h).astype(int)
         g = np.stack(np.meshgrid(*[np.arange(m) for m in self.n], indexing='ij'), -1).reshape(-1, 3) * self.h + self.lo
@@ -73,6 +73,10 @@ class Body:
 
     def bones(self, p):
         d, i = self.tree.query(p, 6, workers=-1); k = 1 / (d + 0.004); return np.einsum('nk,nkb->nb', k / k.sum(1, keepdims=True), self.w[i])
+
+    def knuckles(self, p):
+        """Finger weights near a point: nearest skin only, so a glove follows the finger it is on and not the next one."""
+        d, i = self.tree.query(p, 3, workers=-1); k = 1 / (d + 0.0015) ** 2; return np.einsum('nk,nkb->nb', k / k.sum(1, keepdims=True), self.wf[i])
 
 
 class Agent:
@@ -230,7 +234,11 @@ def finish(agent, body, pictures=True):
             if r.ndim == 2: W[a:b] = r
             else: W[np.arange(a, b), r.astype(int)] = 1
         else: W[a:b, w] = 1
-    out = dict(P=P, F=F, N=N, uv=uv, W=W)
+    # Fingers: hair and the like never bend with them; everything else follows the nearest skin.
+    Wf = np.zeros((len(P), len(KNUCKLES) + 1)); Wf[:, -1] = 1
+    for q, a, b in zip(parts, vo, vo[1:]):
+        if q['bone'] is None: Wf[a:b] = body.knuckles(P[a:b])
+    out = dict(P=P, F=F, N=N, uv=uv, W=W, Wf=Wf)
     if not pictures: return out
     tri, bary = raster(uv, SIZE); ok = tri >= 0; t, bc = tri[ok], bary[ok]; p = np.einsum('nk,nkx->nx', bc, P[F[t]]); n = np.einsum('nk,nkx->nx', bc, N[F[t]]); n /= np.linalg.norm(n, axis=1, keepdims=True) + 1e-9; flat = n.copy()
     m = len(p); col, mat = np.zeros((m, 3)), np.zeros((m, 3)); which = np.searchsorted(fo, t, 'right') - 1; edge = np.zeros(m)
@@ -278,12 +286,20 @@ def fewer(g, tris):
     P = np.array([v.co[:] for v in me.vertices]); F = np.array([p.vertices[:] for p in me.polygons]); uv = np.empty(len(me.loops) * 2); me.uv_layers[0].data.foreach_get('uv', uv); _, i = cKDTree(g['P']).query(P); return dict(P=P, F=F, N=g['N'][i], uv=uv.reshape(-1, 3, 2), W=g['W'][i])
 
 
+def gripped(g, b):
+    """The same person with both hands closed, as they hold a gun: for everyone else's view of them."""
+    P, N = bend(g['P'], g['Wf'], b.joints, 1.0, g['N']); return dict(g, P=P, N=N)
+
+
 def arm(g, b):
-    """The right forearm and hand for the player's own view: fist at the origin, knuckles ahead, thumb up."""
+    """The right forearm and hand for the player's own view, open: the closed fist sits at the origin, knuckles ahead, thumb up.
+    Each corner keeps its two strongest right-hand knuckles, and the knuckles go along, so the game can close the hand."""
     u = (g['P'] - SHOULDER) @ ARM; k = ((u > 0.20) & (g['P'][:, 0] > 0.24) & (g['W'][:, FORE_B + 1] + g['W'][:, UPPER_B + 1] > 0.6))[g['F']].all(1); used, F = np.unique(g['F'][k], return_inverse=True)
-    q = b.P[:13380]; w = (q - SHOULDER) @ ARM; f = (w > UPPER + FORE + 0.055) & (q[:, 0] > 0.3); c = q[f].mean(0)
+    q = bend(b.P[:13380], b.Wf[:13380], b.joints, 1.0); w = (q - SHOULDER) @ ARM; f = (w > UPPER + FORE + 0.055) & (q[:, 0] > 0.3); c = q[f].mean(0)
     t = np.arctan2(ARM[0], -ARM[1]); Z = np.array([[np.cos(t), np.sin(t), 0], [-np.sin(t), np.cos(t), 0], [0, 0, 1]]).T; Z = np.linalg.inv(Z) if (Z @ ARM)[1] > -0.99 else Z; X = np.array([[1, 0, 0], [0, 0, -1], [0, 1, 0]], float); M = X @ Z
-    return dict(P=(g['P'][used] - c) @ M.T, F=F.reshape(-1, 3), N=g['N'][used] @ M.T, uv=g['uv'][k], W=g['W'][used], M=M)
+    right = [j for j, n in enumerate(KNUCKLES) if n.endswith('_r')]; Wf = np.column_stack([g['Wf'][used][:, right], g['Wf'][used][:, [-1]] + g['Wf'][used][:, [j for j, n in enumerate(KNUCKLES) if n.endswith('_l')]].sum(1, keepdims=True)])
+    knuckles = [[*((b.joints[KNUCKLES[j]][0] - c) @ M.T), *(b.joints[KNUCKLES[j]][1] @ M.T), b.joints[KNUCKLES[j]][2]] for j in right]
+    return dict(P=(g['P'][used] - c) @ M.T, F=F.reshape(-1, 3), N=g['N'][used] @ M.T, uv=g['uv'][k], W=Wf, M=M, knuckles=np.round(knuckles, 5).tolist())
 
 
 def portrait(i, g, size=128):
@@ -312,7 +328,7 @@ if __name__ == '__main__':
     sys.modules['people'] = sys.modules['__main__']
     root = sys.argv[1]
     if len(sys.argv) > 2:  # one agent, by itself
-        i = int(sys.argv[2]); a, g = build(Base(root), i); sizes = g['pictures'](i); portrait(i, g); low = fewer(g, 6500); fp = arm(g, a.b); packed = {f'agent{i}': pack(g), f'agent{i}-low': pack(low), f'arm{i}': pack(fp)}; packed[f'arm{i}'][0]['turn'] = fp['M'].round(5).ravel().tolist()
+        i = int(sys.argv[2]); a, g = build(Base(root), i); sizes = g['pictures'](i); fp = arm(g, a.b); g = gripped(g, a.b); portrait(i, g); low = fewer(g, 6500); packed = {f'agent{i}': pack(g), f'agent{i}-low': pack(low), f'arm{i}': pack(fp)}; packed[f'arm{i}'][0]['turn'] = fp['M'].round(5).ravel().tolist(); packed[f'arm{i}'][0]['knuckles'] = fp['knuckles']
         print('agent', i, 'tris', [(k, v[0]['index'] // 3, v[0]['vertices']) for k, v in packed.items()], 'pictures', sizes, flush=True); Path(sys.argv[3], f'{i}.pkl').write_bytes(pickle.dumps((packed, {k: g[k] for k in ('P', 'F', 'N', 'uv')}))); sys.exit()
     with tempfile.TemporaryDirectory() as tmp:
         runs = [subprocess.Popen([sys.executable, __file__, root, str(i), tmp, '--fine']) for i in range(4)]
