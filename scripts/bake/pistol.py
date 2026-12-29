@@ -119,39 +119,59 @@ def soft(ob, support=0.0022, levels=2):
     bpy.ops.object.shade_smooth(); return ob
 
 
-# Side view of the frame: rail and dust cover, square-fronted trigger guard, front strap with a hint of finger bumps,
-# grip raked back, flared magazine well, high beavertail.
-outline = rounded([(0.081, -0.0005), (0.083, -0.01), (0.077, -0.013), (0.048, -0.0135), (0.0475, -0.022), (0.045, -0.038), (0.039, -0.045), (0.0, -0.045),
-                   (-0.009, -0.043), (-0.014, -0.047), (-0.019, -0.058), (-0.024, -0.072), (-0.03, -0.087), (-0.036, -0.1), (-0.038, -0.108), (-0.034, -0.113),
-                   (-0.04, -0.117), (-0.094, -0.117), (-0.099, -0.112), (-0.096, -0.105), (-0.092, -0.085), (-0.086, -0.062), (-0.081, -0.042), (-0.08, -0.028),
-                   (-0.084, -0.02), (-0.093, -0.014), (-0.0975, -0.008), (-0.0955, -0.0005)],
-                  sharp={0, 1, 27}, passes=2)
-frame = prism('frame', outline, 0.0275)
-cut(frame, prism('guard_hole', rounded([(0.0395, -0.0135), (0.0395, -0.036), (0.0365, -0.0395), (-0.002, -0.0395), (-0.0055, -0.036), (-0.0045, -0.0135)], passes=2), 0.05))
-# Rails the slide rides on, and three accessory slots.
-for i in range(3):
-    x = 0.052 + i * 0.008; cut(frame, box('slot', (x, -0.02, -0.0135), (x + 0.0035, 0.02, -0.0096)))
-# Hollow magazine well so the grip reads as a shell from below.
-cut(frame, prism('well', rounded([(-0.046, -0.12), (-0.092, -0.12), (-0.085, -0.075), (-0.05, -0.075)], passes=1), 0.019))
-soft(frame, 0.0021)
-# Sculpted grip panels: a raised swoosh that follows the palm, with a groove inside it.
-for sgn in (1, -1):
-    pnl = prism('panel', rounded([(-0.036, -0.05), (-0.06, -0.047), (-0.08, -0.05), (-0.088, -0.07), (-0.09, -0.1), (-0.07, -0.106), (-0.05, -0.104), (-0.04, -0.09),
-                                  (-0.05, -0.08), (-0.066, -0.085), (-0.072, -0.068), (-0.06, -0.058), (-0.042, -0.06)], passes=3), 0.0016, y=sgn * 0.0141)
-    soft(pnl, 0.0005, 1)
-    rib = prism('rib', rounded([(-0.03, -0.047), (-0.05, -0.044), (-0.075, -0.046), (-0.078, -0.05), (-0.052, -0.049), (-0.032, -0.052)], passes=2), 0.0011, y=sgn * 0.0146)
-    soft(rib, 0.0004, 1)
-# Interchangeable backstrap.
-backstrap = prism('backstrap', rounded([(-0.0805, -0.03), (-0.0825, -0.03), (-0.0985, -0.108), (-0.0955, -0.11), (-0.088, -0.07)], passes=2), 0.024)
-soft(backstrap, 0.0015)
+# Side view of the frame, sized like a full-size service pistol: rail and dust cover, rounded trigger guard,
+# a slim grip about 44 mm front to back, raked back about 17 degrees.
+frame = prism('frame', rounded([(0.088, 0.0), (0.0905, -0.008), (0.085, -0.0175), (0.034, -0.0185), (0.021, -0.019), (0.0175, -0.034), (0.011, -0.0425),
+                                (0.0, -0.0455), (-0.031, -0.0455), (-0.037, -0.042), (-0.04, -0.03), (-0.083, -0.014), (-0.0895, -0.0075), (-0.094, -0.0025), (-0.088, 0.0)],
+                               sharp={0, 14}, passes=2), 0.025)
+cut(frame, prism('guard_hole', rounded([(0.0135, -0.0195), (0.0125, -0.033), (0.0075, -0.0395), (-0.002, -0.042), (-0.029, -0.042), (-0.0335, -0.038), (-0.0335, -0.0195)], passes=2), 0.05))
+for i in range(3):  # accessory rail slots
+    x = 0.05 + i * 0.0085; cut(frame, box('slot', (x, -0.02, -0.0185), (x + 0.0035, 0.02, -0.0145)))
+finish(frame, 0.0022, 5)
 
-trigger = prism('trigger', rounded([(0.008, -0.0115), (0.0125, -0.0145), (0.0155, -0.022), (0.0145, -0.031), (0.0105, -0.035), (0.0075, -0.0345), (0.0105, -0.029),
-                                    (0.011, -0.021), (0.0085, -0.015), (0.0055, -0.0115)], passes=2), 0.0058)
-soft(trigger, 0.0008)
-housing = box('trigger_housing', (-0.004, -0.008, -0.013), (0.022, 0.008, -0.003)); finish(housing, 0.0006)
-lever = box('slide_stop', (-0.028, 0.0132, -0.0045), (-0.008, 0.0155, -0.0005)); finish(lever, 0.0005)
-takedown = box('takedown', (0.012, -0.0142, -0.006), (0.019, 0.0142, -0.002)); finish(takedown, 0.0005)
-pins = [cylinder('pin', 0.0012, 0.0275, (x, 0, z), axis='Y', verts=16) for x, z in ((0.0, -0.007), (-0.012, -0.018), (-0.058, -0.016))]
+# The grip is lofted: a stack of rounded-rectangle slices, each spanning the front strap to the back strap at its height,
+# thickest at the palm. That gives the convex sides and fully rounded straps of a moulded grip.
+def strap(points, z):
+    for (z0, x0), (z1, x1) in zip(points, points[1:]):
+        if z0 >= z >= z1: return x0 + (x1 - x0) * (z - z0) / (z1 - z0)
+    return points[-1][1]
+
+
+FRONT = [(-0.012, -0.0355), (-0.04, -0.036), (-0.051, -0.041), (-0.066, -0.048), (-0.083, -0.054), (-0.1, -0.058)]
+BACK = [(-0.012, -0.083), (-0.027, -0.0865), (-0.046, -0.091), (-0.07, -0.097), (-0.088, -0.1005), (-0.1, -0.1015)]
+
+
+def loft(name, slices=40, around=56, power=2.5):
+    bm = bmesh.new(); rings = []
+    for j in range(slices + 1):
+        z = -0.012 + (-0.1 + 0.012) * j / slices
+        xf, xb = strap(FRONT, z), strap(BACK, z); cx, rx = (xf + xb) / 2, (xf - xb) / 2
+        palm = math.exp(-((z + 0.062) / 0.03) ** 2); ry = 0.0128 + 0.0022 * palm
+        ring = []
+        for i in range(around):
+            a = 2 * math.pi * i / around; c, s_ = math.cos(a), math.sin(a)
+            # A superellipse, rounder at the front strap than at the back.
+            pw = power if c > 0 else power + 0.6
+            ring.append(bm.verts.new((cx + rx * math.copysign(abs(c) ** (2 / pw), c), ry * math.copysign(abs(s_) ** (2 / pw), s_), z)))
+        rings.append(ring)
+    for r0, r1 in zip(rings, rings[1:]):
+        for i in range(around): bm.faces.new((r0[i], r0[(i + 1) % around], r1[(i + 1) % around], r1[i]))
+    for r in (rings[0], rings[-1]): bm.faces.new(r)
+    bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
+    me = bpy.data.meshes.new(name); bm.to_mesh(me); bm.free(); ob = bpy.data.objects.new(name, me); scene.collection.objects.link(ob)
+    bpy.context.view_layer.objects.active = ob; bpy.ops.object.shade_smooth()
+    w = ob.modifiers.new('normals', 'WEIGHTED_NORMAL')
+    return ob
+
+
+grip = loft('grip')
+
+trigger = prism('trigger', rounded([(-0.002, -0.0195), (0.0025, -0.024), (0.0035, -0.03), (0.0005, -0.0365), (-0.0035, -0.039), (-0.006, -0.038), (-0.0025, -0.0345),
+                                    (-0.0012, -0.0285), (-0.003, -0.0225), (-0.0065, -0.0195)], passes=2), 0.0058)
+finish(trigger, 0.0012, 4)
+lever = box('slide_stop', (-0.03, 0.0125, -0.0055), (-0.012, 0.0148, -0.0012)); finish(lever, 0.0006)
+takedown = box('takedown', (0.012, -0.0135, -0.0065), (0.019, 0.0135, -0.0025)); finish(takedown, 0.0005)
+pins = [cylinder('pin', 0.0012, 0.026, (x, 0, z), axis='Y', verts=16) for x, z in ((0.004, -0.0075), (-0.016, -0.0075))]
 
 # --- inside: barrel with its locking block, recoil spring on a guide rod ------------------------------
 barrel_tube = cylinder('barrel', 0.0068, 0.118, (0.034, 0, 0.0115)); cut(barrel_tube, cylinder('bore', 0.0045, 0.2, (0.03, 0, 0.0115)))
@@ -174,13 +194,13 @@ spring = bpy.data.objects.new('spring', coil); scene.collection.objects.link(spr
 bpy.context.view_layer.objects.active = spring; spring.select_set(True); bpy.ops.object.convert(target='MESH'); bpy.ops.object.shade_smooth()
 
 # --- magazine: tapered steel-lined body, witness holes down the back, a follower and a baseplate ----------
-mag = prism('magazine', rounded([(-0.05, -0.002), (-0.078, -0.002), (-0.093, -0.112), (-0.052, -0.112)], sharp={0, 1}, passes=1), 0.0205)
-for i in range(9):
-    z = -0.03 - i * 0.0075; x = -0.075 - (z + 0.002) * -0.128 * 0 - (-0.002 - z) * 0.125
-    cut(mag, cylinder('witness', 0.0013, 0.004, (x + 0.002, -0.0103, z), axis='Y', verts=16))
-soft(mag, 0.0012, 1)
-lips = box('follower', (-0.072, -0.007, -0.004), (-0.049, 0.007, 0.0015)); finish(lips, 0.0006)
-base = prism('baseplate', rounded([(-0.036, -0.117), (-0.098, -0.117), (-0.101, -0.124), (-0.034, -0.124)], passes=2), 0.03); soft(base, 0.0014)
+mag = prism('magazine', rounded([(-0.045, -0.002), (-0.073, -0.002), (-0.097, -0.099), (-0.058, -0.099)], sharp={0, 1}, passes=1), 0.0205)
+for i in range(8):
+    z = -0.025 - i * 0.0085; x = -0.073 + (z + 0.002) * 0.27 + 0.004
+    cut(mag, cylinder('witness', 0.0013, 0.004, (x, -0.0103, z), axis='Y', verts=16))
+finish(mag, 0.0015, 3)
+lips = box('follower', (-0.07, -0.007, -0.004), (-0.047, 0.007, 0.0015)); finish(lips, 0.0006)
+base = prism('baseplate', rounded([(-0.0575, -0.0995), (-0.1025, -0.0995), (-0.1045, -0.1065), (-0.0555, -0.1065)], passes=2), 0.0305); finish(base, 0.0025, 5)
 
 # --- suppressor: a plain can with knurled rings at the ends ----------------------------------------------
 can = cylinder('suppressor', 0.0145, 0.16, (0.18, 0, 0.0115), verts=48); finish(can, 0.0015, 4)
@@ -227,7 +247,7 @@ for ob in [o for o in bpy.data.objects if o.type == 'MESH']:
 APART = {'slide': (0, 0, 0.075), 'rear_sight': (0, 0, 0.075), 'front_sight': (0, 0, 0.075), 'hammer': (0.0, 0, 0.075), 'decocker': (0, 0, 0.075),
          'barrel': (0.0, 0, 0.045), 'crown': (0.0, 0, 0.045), 'guide_rod': (0.0, 0, 0.022), 'rod_head': (0.0, 0, 0.022), 'spring': (0.0, 0, 0.022),
          'magazine': (0.07, 0, -0.07), 'follower': (0.07, 0, -0.07), 'baseplate': (0.0, 0, -0.035), 'backstrap': (-0.06, 0, 0.0),
-         'trigger': (0.0, 0, -0.07), 'trigger_housing': (0.0, 0, -0.07), 'blade': (0, 0, -0.07),
+         'trigger': (0.0, 0, -0.07), 'grip': (0, 0, 0), 'panel': (0, 0, 0),
          'suppressor': (-0.15, 0, 0.11), 'knurl': (-0.15, 0, 0.11), 'cap': (-0.15, 0, 0.11)}
 
 # --- studio ------------------------------------------------------------------------------------------
