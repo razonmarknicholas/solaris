@@ -2,6 +2,7 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { BODY, WEAPONS } from '../sim/rules.ts';
+import { cellAt } from '../sim/map.ts';
 import type { World } from '../sim/world.ts';
 import { blob } from './targets.ts';
 import { gunGeometry } from './viewmodel.ts';
@@ -45,9 +46,10 @@ function torso(team: string): THREE.BufferGeometry {
 function head(team: string): THREE.BufferGeometry {
   const r = BODY.headRadius;
   return mergeGeometries([
-    ball(r * 0.9, r * 0.98, r * 0.96, 0, 0, 0, BONE),
+    // The head is all team colour: pale heads vanish against pale stone.
+    ball(r * 0.9, r * 0.98, r * 0.96, 0, 0, 0, team),
     ball(r * 0.8, r * 0.36, r * 0.4, 0, 0.012, -r * 0.62, INK),
-    paint(new THREE.TorusGeometry(r * 0.93, 0.022, 8, 24).rotateY(Math.PI / 2).scale(1, 1.03, 1.0), team),
+    paint(new THREE.TorusGeometry(r * 0.93, 0.022, 8, 24).rotateY(Math.PI / 2).scale(1, 1.03, 1.0), BONE),
     limb([0, -r * 0.8, 0], [0, -r * 1.25, 0.01], 0.055, INK),
   ])!;
 }
@@ -140,6 +142,8 @@ export class Fighters {
     }
   }
 }
+const floorAt = (world: World, x: number, z: number): number => world.map.heights[cellAt(world.map, x, z)];
+
 /** Guns waiting on the ground to be picked up. */
 export class GroundGuns {
   readonly group = new THREE.Group();
@@ -158,7 +162,7 @@ export class GroundGuns {
       m.visible = !!d;
       if (!d) return;
       m.geometry = gunShapes[d.weapon];
-      m.position.set(d.x, 0.04, d.z);
+      m.position.set(d.x, floorAt(world, d.x, d.z) + 0.04, d.z);
       m.rotation.set(0, d.x * 7 + d.z * 3, Math.PI / 2);
     });
   }
@@ -199,7 +203,7 @@ export class Flare {
     const m = world.match, f = m?.flare;
     this.group.visible = !!f && f.state !== 'carried' && f.state !== 'exploded';
     if (!m || !f || !this.group.visible) return false;
-    this.group.position.set(f.x, 0, f.z);
+    this.group.position.set(f.x, floorAt(world, f.x, f.z), f.z);
     this.pulse = Math.max(0, this.pulse - dt * 4);
     const live = f.state === 'planted';
     this.beam.visible = live;

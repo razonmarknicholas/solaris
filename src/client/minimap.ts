@@ -19,8 +19,8 @@ export class Minimap {
     this.canvas.height = this.base.height = map.depth * S;
     const g = this.base.getContext('2d')!;
     [...map.cells].forEach((c, i) => {
-      if (c === '#') return;
-      g.fillStyle = c === 'A' || c === 'B' ? '#d79a6a' : map.heights[i] > 0 ? '#5d7a80' : '#b9c4c0';
+      if (c === '#' || c === 'o') return;
+      g.fillStyle = c === 'A' || c === 'B' ? '#d79a6a' : /[uvp]/.test(c) ? '#dfe3da' : map.heights[i] > 0 ? '#5d7a80' : '#b9c4c0';
       g.fillRect((i % map.width) * S, Math.floor(i / map.width) * S, S, S);
     });
     g.fillStyle = '#14282e'; g.font = '600 34px Saira, sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle';

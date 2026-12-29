@@ -2,13 +2,17 @@
 // so what you see and what blocks a bullet cannot disagree.
 
 export const CELL = 2;
-export const WALL_HEIGHT = 4;
+/** Taller than the highest eye: a jump from a double crate reaches 4.5 m. */
+export const WALL_HEIGHT = 5;
+/** Underside of a doorway. A jumping head reaches 2.8 m. */
+export const DOOR_HEIGHT = 3.2;
 
 /** '.' floor, 'h' waist-high block, '1' crate, '2' double crate, '#' wall.
  *  Range: 'S' spawn, 'D' standing target, 'M' strafing target.
+ *  'n' doorway, 'o' monolith, 'u' 'v' steps up to 'p', a raised platform.
  *  Match: 'A' 'B' bomb sites, 't' 'c' attack and defence start zones, 'T' 'C' their spawn points. */
 const HEIGHT: Record<string, number> = {
-  '.': 0, S: 0, D: 0, M: 0, A: 0, B: 0, t: 0, T: 0, c: 0, C: 0, h: 0.5, '1': 1, '2': 2, '#': WALL_HEIGHT,
+  '.': 0, S: 0, D: 0, M: 0, A: 0, B: 0, t: 0, T: 0, c: 0, C: 0, n: 0, u: 0.3, v: 0.6, p: 0.9, h: 0.5, '1': 1, '2': 2, '#': WALL_HEIGHT, o: WALL_HEIGHT,
 };
 
 export interface Spot { x: number; z: number; moving: boolean }
@@ -58,6 +62,10 @@ export function cellHeight(map: GameMap, cx: number, cz: number): number {
   return map.heights[cz * map.width + cx];
 }
 
+/** Solid from this height up, or Infinity where the cell is open to the sky. */
+export const cellCeiling = (map: GameMap, cx: number, cz: number): number =>
+  map.cells[cz * map.width + cx] === 'n' && cx >= 0 && cx < map.width ? DOOR_HEIGHT : Infinity;
+
 export interface RayHit { t: number; nx: number; ny: number; nz: number }
 
 /** First solid surface along a ray (direction must be unit length), or null. */
@@ -72,8 +80,13 @@ export function raycastMap(
   let nextZ = sz ? ((cz + (sz > 0 ? 1 : 0)) * CELL - oz) / dz : Infinity;
   let t = 0, nx = 0, nz = 0;
   for (;;) {
-    const h = cellHeight(map, cx, cz);
-    if (oy + dy * t < h) return { t, nx, ny: nx || nz ? 0 : 1, nz };
+    const h = cellHeight(map, cx, cz), roof = cellCeiling(map, cx, cz), y = oy + dy * t;
+    if (y < h || (y > roof && y < WALL_HEIGHT)) return { t, nx, ny: nx || nz ? 0 : 1, nz };
+    if (roof < Infinity && dy !== 0) {
+      // Going up into the underside of a doorway, or down onto its top.
+      const t2 = ((dy > 0 ? roof : WALL_HEIGHT) - oy) / dy;
+      if (t2 > t && t2 <= Math.min(nextX, nextZ)) return t2 <= maxT ? { t: t2, nx: 0, ny: -Math.sign(dy), nz: 0 } : null;
+    }
     if (dy < 0) {
       const top = (h - oy) / dy;
       if (top <= Math.min(nextX, nextZ)) return top <= maxT ? { t: top, nx: 0, ny: 1, nz: 0 } : null;
@@ -109,34 +122,39 @@ export const RANGE = parseMap('Aphelion range', [
   '########################',
 ]);
 
-/** First match map. Defence starts north, attack starts south, A is west and B is east. */
+/**
+ * First match map: an observatory cut into the hills. Defence starts north, attack starts south.
+ * A is the open court to the west. B, to the east, has a balcony that looks down on the site.
+ */
 export const APHELION = parseMap('Aphelion', [
-  '################################',
-  '###########ccccCccccc###########',
-  '###########cCcCccCcCc###########',
-  '########...cccccccccc...########',
-  '#..........###....###..........#',
-  '#..2AAAA..####....####..BB2BB..#',
-  '#..AA1AA..####....####..BBBBB..#',
-  '#..AAAAA..####....####..BBBB1..#',
-  '#..AAAAA..####....####..1BBBB..#',
-  '#......h..###......###.........#',
-  '#.........###.####.###.........#',
-  '##....##..###......###..##....##',
-  '##....##...........###..##....##',
-  '##....##.......21..###..##....##',
-  '##....#######...........##....##',
-  '##....#######...........##....##',
-  '##...1#######h.....#######....##',
-  '##....#########..#########1...##',
-  '##....#######......#######....##',
-  '##....########....########....##',
-  '##.........###....###.........##',
-  '##.........###....###.........##',
-  '##.........###....###.........##',
-  '#########tttttttttttttt#########',
-  '#########ttttttTttttttt#########',
-  '#########tttTtTttTtTttt#########',
-  '#########tttttttttttttt#########',
-  '################################',
-], { A: [[3, 14], [10, 12]], B: [[28, 14], [21, 14]] });
+  '####################################',
+  '##############ccCccccc##############',
+  '############n.cCcCCcCc.n############',
+  '##..........n.cccccccc.n..pppppppp##',
+  '##..........####....####uvpppppppp##',
+  '##.......2..####....####uvpppppppp##',
+  '##..AAAAA...####....####..........##',
+  '##..A21AA...#####..#####...h......##',
+  '##2.AAAAA...###......###..BBBBB...##',
+  '##..AAAAA1h.###......###.1BBBBB..2##',
+  '##..AAAAA...n...1....###..BB12B...##',
+  '##.1........n........###..BBBBB...##',
+  '##......h...###......###..BBBBB..2##',
+  '###nnn#########..oo..#............##',
+  '###...#########..oo..#nn######nnn###',
+  '##.....########.........######...###',
+  '##.....########h....1...#####.....##',
+  '##....h########......########...h.##',
+  '##.....########......########.....##',
+  '##..1..##########..##########.....##',
+  '##2....########......########.21..##',
+  '##.....#########nnnn#########.....##',
+  '##.....#########....#########.....##',
+  '##.....#########....#########.....##',
+  '##............##....##............##',
+  '##............##....##............##',
+  '############tttttttttttt############',
+  '############ttTtTttTtTtt############',
+  '############tttttTtttttt############',
+  '####################################',
+], { A: [[4, 17], [13, 10]], B: [[31, 18], [22, 15]] });

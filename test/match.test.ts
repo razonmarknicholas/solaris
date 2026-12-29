@@ -39,6 +39,22 @@ test('the two start zones cannot see each other', () => {
   }
 });
 
+test('doorways stop bullets above head height and never sit next to a crate', () => {
+  const at = APHELION.cells.indexOf('nn'), cx = at % APHELION.width, cz = Math.floor(at / APHELION.width);
+  const x = (cx + 1) * 2, z = (cz + 2) * 2;
+  assert.ok((raycastMap(APHELION, x, 1.5, z, 0, 0, -1, 50)?.t ?? 99) > 4);
+  assert.equal(raycastMap(APHELION, x, 4, z, 0, 0, -1, 50)?.t, 2);
+  assert.equal(raycastMap(APHELION, x, 1.5, z - 3, 0, 1, 0, 50)?.t.toFixed(2), '1.70');
+  [...APHELION.cells].forEach((c, i) => {
+    if (c === 'n') for (const n of [i - 1, i + 1, i - APHELION.width, i + APHELION.width]) assert.doesNotMatch(APHELION.cells[n], /[12h]/);
+  });
+});
+
+test('bots can walk every open cell, balcony included', () => {
+  const d = distances(APHELION, APHELION.cells.indexOf('A'));
+  [...APHELION.cells].forEach((c, i) => { if (/[.ABtTcCnuvp]/.test(c)) assert.ok(d[i] >= 0, `cell ${i % APHELION.width},${Math.floor(i / APHELION.width)}`); });
+});
+
 test('nobody leaves the start zone or fires during prep', () => {
   const w = fresh();
   const ev = run(w, MATCH.prep - 0.1, { moveY: 1, moveX: 0.3, fire: true, jump: true });
@@ -86,7 +102,7 @@ test('a dead carrier drops the flare and a teammate picks it up', () => {
   only(w, [0, 1, 5]);
   run(w, MATCH.prep + 0.1);
   const [me, mate, foe] = [w.players[0], w.players[1], w.players[5]];
-  foe.x = me.x; foe.z = me.z - 4; foe.yaw = Math.PI; me.hp = 1;
+  foe.x = me.x; foe.z = me.z - 2; foe.yaw = Math.PI; me.hp = 1;
   const ev = step(w, new Map([[5, { ...IDLE, yaw: Math.PI, fire: true }]]));
   assert.ok(types(ev).includes('drop'));
   mate.x = me.x; mate.z = me.z;

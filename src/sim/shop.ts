@@ -75,7 +75,7 @@ export function dropGun(world: World, p: Player, ahead: number, events: GameEven
 
 /** Index of the gun on the ground this player could take now, or -1. */
 export function dropNear(world: World, p: Player): number {
-  if (!world.match || !p.alive || p.y > 0.6) return -1;
+  if (!world.match || !p.alive || !p.grounded) return -1;
   return world.match.drops.findIndex((d) => d.wait <= 0 && Math.hypot(d.x - p.x, d.z - p.z) < 1.1);
 }
 

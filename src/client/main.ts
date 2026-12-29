@@ -45,13 +45,16 @@ camera.rotation.order = 'YXZ';
 
 interface Arena { group: THREE.Group; fences: THREE.Mesh }
 /** Baking a map takes a moment, so each is built once and kept. */
+let bakeTime = 0;
 const arenas = new Map<GameMap, Arena>();
 function arenaOf(map: GameMap): Arena {
   let a = arenas.get(map);
   if (!a) {
+    const start = performance.now();
     const { letters, fences } = buildMarkings(map);
     a = { group: new THREE.Group().add(buildMapMesh(map), letters, fences), fences };
     arenas.set(map, a);
+    bakeTime = performance.now() - start;
   }
   return a;
 }
@@ -499,5 +502,6 @@ gun.update(me, 0, 0, 0);
 requestAnimationFrame(frame);
 
 if (location.search.includes('debug')) {
+  console.log(`map baked in ${Math.round(bakeTime)} ms`);
   Object.assign(window, { solaris: { get world() { return world; }, input, renderer, stats, MOVE, cellAt, get watching() { return watching; } } });
 }

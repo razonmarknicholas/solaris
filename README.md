@@ -2,7 +2,7 @@
 
 Isang orihinal na 5v5 tactical shooter para sa PC browser at phone. Three.js + TypeScript.
 
-**Alam na kulang:** sa laban ng bots, 47% (Easy) hanggang 66% (Hard) ang panalo ng umaatake (`npm run balance`). Babalansehin sa step 6 kasama ng totoong playtest.
+**Alam na kulang:** sa laban ng bots, 50–57% ang panalo ng umaatake (`npm run balance`). Itutuloy ang pagbabalanse kapag may agents at totoong playtest na.
 
 **Ngayon:** 5v5 laban sa bots sa mapang Aphelion, at practice range. May rounds, flare (ang bomba ng larong ito) na itinatanim at dini-defuse, palit ng panig pagkatapos ng round 6, minimap, scoreboard at panonood sa kakampi kapag patay. May credits, shield, limang baril, bilihan, at baril na naiiwan sa sahig. Wala pang agents o online.
 
@@ -37,6 +37,12 @@ Kailangan ang Node 22.18 pataas.
 
 `step(world, commands)` lang ang nagpapausad ng laro, 64 beses bawat segundo. `Command` (pindot at direksyon ng tingin) lang ang galing sa player; `GameEvent` ang lumalabas para sa itsura at tunog. Plain data ang `World`, kaya puwedeng ipadala at ulitin.
 
+## Mapa at lisensya
+
+Letra-letrang grid ang mapa sa `src/sim/map.ts`; iisa ang gamit ng banggaan, bala, bots, minimap at itsura. Ang `src/client/mapmesh.ts` ang gumagawa ng 3D at nagbe-bake ng ilaw pagbukas ng laro.
+
+Galing sa [Poly Haven](https://polyhaven.com) (CC0) ang mga texture: `large_grey_tiles`, `stone_block_wall`, `plastered_wall_04`, `weathered_planks`, `blue_metal_plate`. Pinroseso ng `scripts/make-textures.py`. Sariling code ang lahat ng modelo at tunog. Font: Saira Semi Condensed (OFL).
+
 ## Mga pinal na desisyon
 
 1. **Online = dedicated server.** Hindi puwedeng host ang player, dahil puwede siyang mandaya. Ang server ang nagpapatakbo ng `step()`. Pindot at tingin lang ang tinatanggap nito, hindi kailanman "natamaan ko siya", posisyon, pera o damage.
@@ -54,7 +60,7 @@ Hindi nito mapipigilan ang aimbot: totoong pindot at tingin pa rin ang ipinapada
 - [ ] 3. Dedicated game server: prediction, interpolation, lag compensation (itinabi muna; kailangan bago ang online)
 - [x] 4. Rounds: 5v5, plant/defuse, palit ng panig
 - [x] 5. Pera at bilihan
-- [ ] 6. Unang totoong mapa (gray-box na Aphelion ang nandito na, kailangan pa ng playtest)
+- [x] 6. Unang mapa: Aphelion (kailangan pa ng playtest ng totoong players)
 - [ ] 7. Agents, 4 muna
 - [ ] 8. Bots (may basic na; susunod ang paggamit ng skills at pagbili)
 - [ ] 9. Art, tunog, animation

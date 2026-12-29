@@ -22,6 +22,7 @@ async function page(js) {
 const options = {
   entryPoints: [`${root}src/client/main.ts`], bundle: true, format: 'esm', target: 'es2022',
   minify: !serve, write: false, logLevel: 'info', legalComments: 'none',
+  loader: { '.webp': 'dataurl' },
 };
 
 if (serve) {

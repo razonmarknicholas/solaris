@@ -22,7 +22,8 @@ export function distances(map: GameMap, goal: number): Int16Array {
     const c = queue[i];
     // The border is always wall, so neighbours of an open cell are always inside the grid.
     for (const n of [c - 1, c + 1, c - map.width, c + map.width]) {
-      if (map.heights[n] === 0 && d[n] < 0) { d[n] = d[c] + 1; queue.push(n); }
+      // Bots walk, so they use steps but never jump onto crates.
+      if (d[n] < 0 && map.heights[n] < 1 && map.cells[n] !== 'h' && Math.abs(map.heights[n] - map.heights[c]) <= MOVE.stepUp) { d[n] = d[c] + 1; queue.push(n); }
     }
   }
   byGoal.set(goal, d);
@@ -53,10 +54,11 @@ export const newMind = (yaw: number): Mind => ({
   burst: 0, pause: 0, strafe: 1, heardYaw: 0, heardFor: 0, settled: 0,
 });
 
-/** Open cells within a few steps of a site, for holding it. */
+/** Good spots for holding a site: close to it, and beside something solid. */
 function holds(map: GameMap, s: Site): number[] {
   const cells = siteCells(map, s), d = distances(map, cells[Math.floor(cells.length / 2)]);
-  return [...d.keys()].filter((c) => d[c] >= 0 && d[c] <= 5);
+  const solid = (c: number) => map.heights[c] >= 1;
+  return [...d.keys()].filter((c) => d[c] >= 0 && d[c] <= 6 && map.cells[c] !== 'n' && [c - 1, c + 1, c - map.width, c + map.width].some(solid));
 }
 
 const WING = 2, LATE = 8;

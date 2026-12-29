@@ -21,8 +21,8 @@ function pawn(accent: THREE.ColorRepresentation): THREE.BufferGeometry {
     lathe([[0.225, 0.88], [0.255, 1.04], [0.25, 1.12]], bone),
     lathe([[0.25, 1.12], [0.21, 1.21], [0.1, 1.27]], accent),
     lathe([[0.1, 1.27], [0.085, 1.33]], ink),
-    paint(new THREE.SphereGeometry(BODY.headRadius - 0.005, 20, 14).translate(0, head, 0), bone),
-    paint(new THREE.TorusGeometry(BODY.headRadius - 0.012, 0.016, 8, 28).rotateX(Math.PI / 2).translate(0, head, 0), accent),
+    paint(new THREE.SphereGeometry(BODY.headRadius - 0.005, 20, 14).translate(0, head, 0), accent),
+    paint(new THREE.TorusGeometry(BODY.headRadius - 0.012, 0.016, 8, 28).rotateX(Math.PI / 2).translate(0, head, 0), ink),
   ])!;
 }
 
