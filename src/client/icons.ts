@@ -16,3 +16,32 @@ const PATHS: Record<SkillKind, string> = {
   sunfall: '<path d="M12 2v13M7 2v9M17 2v9"/><path d="M3 18.500c3-3 15-3 18 0-3 3.500-15 3.500-18 0z" fill="currentColor"/>',
 };
 export const icon = (kind: SkillKind): string => `<svg viewBox="0 0 24 24" aria-hidden="true">${PATHS[kind]}</svg>`;
+
+/** Side views of the guns, in WEAPONS order, on a 64 by 20 grid. Filled shapes, so they read at any size. */
+const GUNS = [
+  // rifle: long barrel, carry handle, magazine, stock
+  'M2 8h8l2-2h22l2-2h6l1 2h9v2h8v2h-8l-1 2H36l-2 6h-5l1-6h-6l-3 5h-6l2-5H12l-2 3H3l-1-3z',
+  // pistol
+  'M20 5h26v5H34l-1 2h-3l-1 6h-7l2-8h-4z',
+  // smg
+  'M8 7h30l2-2h6v2h8v3h-8l-2 2h-7l-1 6h-5l1-6h-4l-2 4h-5l1-4H10l-2 2H3V9z',
+  // shotgun
+  'M2 9h10l2-2h40v4H40v2H26l-3 5h-6l2-5h-6l-3 3H3z',
+  // sniper
+  'M1 9h9l2-1h12V5h14v3h24v2H38l-2 2H25l-2 6h-5l1-6h-6l-3 3H2z',
+];
+export const gunIcon = (i: number): string => `<svg viewBox="0 0 64 20" aria-hidden="true"><path d="${GUNS[i]}" fill="currentColor" stroke="none"/></svg>`;
+
+/** Touch buttons, on a 24 by 24 grid. */
+const PAD: Record<string, string> = {
+  fire: '<path d="M10 3h4l1 4v13H9V7z" fill="currentColor" stroke="none"/><path d="M8 21h8"/>',
+  jump: '<path d="M6 13l6-6 6 6M6 19l6-6 6 6"/>',
+  crouch: '<path d="M6 5l6 6 6-6M6 11l6 6 6-6"/><path d="M5 21h14"/>',
+  reload: '<path d="M19 12a7 7 0 11-2.1-5"/><path d="M19 4v4h-4"/>',
+  swap: '<path d="M4 8h14l-3-3M20 16H6l3 3"/>',
+  use: '<path d="M8 13V5a1.5 1.5 0 013 0v6M11 10V4a1.5 1.5 0 013 0v7M14 10V5.5a1.5 1.5 0 013 0V14c0 4-2.500 7-6 7s-5-2-6.500-5L3 12.500a1.500 1.500 0 012.400-1.700L8 13"/>',
+  scope: '<circle cx="12" cy="12" r="7"/><path d="M12 2v6M12 16v6M2 12h6M16 12h6"/>',
+  shop: '<path d="M3 4h3l2.500 11h10L21 7H7"/><circle cx="9.500" cy="19" r="1.500"/><circle cx="17" cy="19" r="1.500"/>',
+  pause: '<path d="M9 5v14M15 5v14"/>',
+};
+export const padIcon = (name: string): string => `<svg viewBox="0 0 24 24" aria-hidden="true">${PAD[name] ?? ''}</svg>`;

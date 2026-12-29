@@ -35,7 +35,6 @@ body:not(.playing) #hud{display:none}
 @keyframes emblem{0%{opacity:0;scale:1.7}10%{opacity:1;scale:.94}18%{scale:1}78%{opacity:1;scale:1}100%{opacity:0;scale:.96}}
 @keyframes ray{0%,20%{fill:#fff}100%{fill:#ffcf6a}}
 @keyframes rise{0%{opacity:0;translate:0 8px}12%,70%{opacity:1;translate:0}100%{opacity:0}}
-#stats,#arms,#fps{background:#14282ec7;padding:8px 14px}
 #stats{position:absolute;left:16px;top:16px;display:flex;gap:22px;margin:0}
 #stats div{display:flex;flex-direction:column-reverse}
 #stats dt{font-size:13px;opacity:.85}
@@ -45,6 +44,87 @@ body:not(.playing) #hud{display:none}
 .dead :is(#cross,#arms,#life,#bar,#skills){display:none}
 body:not(.match) #credits{display:none}
 .no-cross #cross{display:none}
+#stats,#fps{background:#0c1a1eb0;padding:8px 14px}
+/* Desktop HUD: thin, mostly see-through, light text with a soft shadow. */
+#mapbox{position:absolute;left:14px;top:12px;width:clamp(150px,15vw,214px)}
+#map{display:block;width:100%;aspect-ratio:1;border-radius:50%}
+#zone{font-size:13px;font-weight:600;letter-spacing:.04em;margin:0 0 4px 6px;min-height:18px;text-transform:uppercase}
+#top{position:absolute;left:50%;top:8px;translate:-50%;display:flex;align-items:center;gap:6px;line-height:1}
+#top .crew{display:flex;gap:3px}#top .crew:first-child{flex-direction:row-reverse}
+.crew img{width:34px;height:34px;object-fit:cover;clip-path:polygon(14% 0,100% 0,86% 100%,0 100%);background:linear-gradient(#1fa3a500,#1fa3a5a0);border-bottom:2px solid #3fd8c8}
+.crew.them img{background:linear-gradient(#ff623800,#ff6238a0);border-color:#ff7a55}.crew img.down{filter:grayscale(1) brightness(.4);border-color:#f7efe022}
+#top .score{min-width:46px;height:34px;display:grid;place-items:center;clip-path:polygon(12% 0,88% 0,100% 100%,0 100%);background:linear-gradient(#1fa3a566,#1fa3a522)}
+#top .score.them{background:linear-gradient(#ff623866,#ff623822)}
+#top .score b{font-size:22px;font-weight:600}
+#top .score small{display:none}
+#top .mid{min-width:118px;height:40px;display:grid;place-content:center;text-align:center;background:#0c1a1ecc;clip-path:polygon(10% 0,90% 0,100% 70%,50% 100%,0 70%)}
+#clock{font-size:22px;font-weight:600}#top .mid small{font-size:10px;letter-spacing:.06em;opacity:.8;text-transform:uppercase;white-space:nowrap}
+#clock.hot{color:#ff8b68}
+#life{position:absolute;left:50%;bottom:14px;translate:calc(-100% - 190px);display:grid;grid-template-columns:auto auto;align-items:end;gap:0 8px;line-height:1;min-width:150px}
+#life .sh{display:flex;align-items:center;gap:3px;font-size:14px;font-weight:600;color:#cfe9ee;padding-bottom:5px}
+#life .sh svg{width:16px;height:16px;fill:#cfe9ee33}#life .sh:has(#armour:empty){opacity:.35}
+#life b{font-size:40px;font-weight:600}
+#hpbar{grid-column:1/-1;height:3px;margin-top:6px;background:#f7efe026}
+#hpbar i{display:block;height:100%;width:100%;background:linear-gradient(90deg,#f7efe0,#e5fbf6);transform-origin:left;transition:transform .15s}
+#shbar{display:none}
+#life.low b{color:#ff8b68}#life.low #hpbar i{background:#ff6238}
+#cash{position:absolute;right:20px;bottom:14px;font-size:16px;font-weight:600;color:#ffd9a8}
+#cash::before{content:"◈ ";opacity:.85}
+#skills{position:absolute;left:50%;bottom:12px;translate:-50%;display:flex;gap:4px;align-items:flex-end}
+.touch #skills{display:none}
+#skills div{position:relative;width:62px;text-align:center;line-height:1;opacity:.5;padding-top:12px}
+#skills b{position:absolute;left:50%;top:0;translate:-50%;font-size:10px;font-weight:600;opacity:.75}
+#skills svg{display:block;width:30px;height:30px;margin:0 auto 5px;filter:drop-shadow(0 1px 2px #0009)}
+#skills span,#skills small{display:none}
+#skills em{display:flex;justify-content:center;gap:3px;height:3px}#skills em i{width:12px;background:#f7efe040}#skills em i.on{background:#f7efe0}
+#k-x em i{width:4px;height:4px;border-radius:50%}#k-x em i.on{background:#ffd27a}
+#skills .can{opacity:1}#skills .can svg{color:#fff}
+#skills .armed svg{color:#ffd27a;filter:drop-shadow(0 0 6px #ffb347)}
+#skills::before,#skills::after{content:"";width:1px;height:34px;background:#f7efe033;margin:0 10px;rotate:20deg}
+#arms{position:absolute;left:50%;bottom:12px;translate:190px;min-width:130px;text-align:left;line-height:1}
+#gun{display:none}
+#ammo{font-weight:600;font-size:40px}
+#mag{font-size:15px;opacity:.75;margin-left:2px}
+#note{position:absolute;left:0;bottom:calc(100% + 6px);font-size:13px;font-weight:600;letter-spacing:.05em;text-transform:uppercase;color:#ffc4b2}
+#note:empty{display:none}
+#other{display:none}
+#inv{position:absolute;right:20px;top:50%;translate:0 -50%;display:grid;gap:14px;justify-items:end}
+#inv div{display:flex;align-items:center;gap:8px;opacity:.45;font-size:11px;font-weight:600}
+#inv div.on{opacity:1}#inv svg{width:76px;height:24px;filter:drop-shadow(0 1px 2px #000a)}
+#inv kbd{font:inherit;border:1px solid #f7efe066;border-radius:50%;width:17px;height:17px;display:grid;place-items:center}
+.touch #inv{display:none}
+#feed{position:absolute;right:14px;top:12px;display:grid;justify-items:end;gap:3px;font-size:14px}
+#feed div{display:flex;align-items:center;gap:7px;background:linear-gradient(90deg,#1fa3a500,#1fa3a566 20%,#0c1a1ecc);padding:0 8px 0 0;height:30px}
+#feed div.theirs-kill{background:linear-gradient(90deg,#ff623800,#ff623866 20%,#0c1a1ecc)}
+#feed div.mine{box-shadow:inset 0 0 0 1.5px #ffd27a}
+#feed img{width:30px;height:30px;object-fit:cover}#feed img+b{margin-right:2px}#feed .gun{font-size:11px;letter-spacing:.06em;text-transform:uppercase;opacity:.8}
+#feed svg{width:14px;height:14px;color:#ffd27a}
+#fps{position:absolute;right:14px;bottom:44px;font-size:12px;background:none;padding:0;opacity:.7}
+/* Touch HUD: round see-through buttons with icons, both thumbs can fire. */
+#pad svg{display:block;width:26px;height:26px;margin:auto}
+#pad button{position:fixed;border-radius:50%;width:54px;height:54px;padding:0;border:1.5px solid #ffffffb0;background:#0c1a1e59;color:#fff;font-size:9px;font-weight:600;letter-spacing:.04em;text-transform:uppercase;touch-action:none;backdrop-filter:blur(2px)}
+#pad button span{display:block;line-height:1}
+#pad button:active,#pad button.on{background:#ffffffd0;color:var(--ink)}
+#pad #t-fire{right:118px;bottom:84px;width:88px;height:88px}#pad #t-fire svg{width:38px;height:38px}
+#pad #t-fire2{left:34px;top:42%;width:70px;height:70px}#pad #t-fire2 svg{width:30px;height:30px}
+#t-jump{right:26px;bottom:126px}#t-crouch{right:26px;bottom:56px}#t-reload{right:222px;bottom:52px}#pad #t-swap{right:26px;bottom:196px}
+#pad :is(#t-q,#t-e,#t-x){width:58px;height:58px;opacity:.5}#pad :is(#t-q,#t-e,#t-x).can{opacity:1}#pad :is(#t-q,#t-e,#t-x).armed{background:#ffd27ad0;color:var(--ink)}
+#pad :is(#t-q,#t-e,#t-x) span{display:none}
+#t-q{right:236px;bottom:128px}#t-e{right:176px;bottom:190px}#t-x{right:106px;bottom:218px}
+#pad #t-use{display:none;right:250px;bottom:214px;width:60px;height:60px;background:#f7efe0d0;color:var(--ink)}.match #pad #t-use.can,#pad :is(#t-scope,#t-shop).can{display:block}
+#pad :is(#t-scope,#t-shop){display:none}#pad #t-scope{right:300px;bottom:200px}#pad #t-shop{left:36%;top:40%;width:54px;height:54px}
+#pad #t-pause{right:12px;top:12px;width:42px;height:42px}
+#stick{position:fixed;left:110px;top:calc(100% - 100px);width:124px;height:124px;margin:-62px;border-radius:50%;border:1.5px solid #ffffff90;background:radial-gradient(#0c1a1e00 40%,#0c1a1e55);opacity:.7;pointer-events:none}
+#stick.on{opacity:1}
+#knob{position:absolute;inset:40px;border-radius:50%;background:#ffffffd8;box-shadow:0 0 0 6px #ffffff30}
+.touch #mapbox{width:120px;left:10px;top:6px}.touch #zone{font-size:10px;min-height:13px}
+.touch #top{top:4px}.touch .crew img{width:24px;height:24px}.touch #top .score{min-width:34px;height:26px}.touch #top .score b{font-size:17px}.touch #top .mid{min-width:62px;height:30px}.touch #clock{font-size:16px}.touch #top .mid small{display:none}
+.touch #feed{right:64px;top:8px;font-size:12px}.touch #feed div{height:24px}.touch #feed img{width:24px;height:24px}
+.touch #fps{right:64px;bottom:auto;top:60px}
+.touch #life{left:calc(50% - 190px);bottom:8px;translate:0;min-width:120px}.touch #life b{font-size:22px}
+.touch #arms{left:calc(50% - 30px);translate:0;bottom:8px;min-width:0;text-align:center;background:#0c1a1e80;padding:4px 12px}.touch #ammo{font-size:22px}
+.touch #cash{right:auto;left:16px;bottom:8px;font-size:13px}
+.touch #kill{top:56%}.touch #tip{top:60%;left:50%}.touch #bar{top:calc(60% + 42px)}
 #scope{display:none;position:absolute;inset:0;background:radial-gradient(circle at center,transparent 0 38vh,#0a1518 calc(38vh + 2px))}
 #scope::before,#scope::after{content:"";position:absolute;left:50%;top:50%;background:#0a1518}
 #scope::before{width:76vh;height:1.5px;translate:-50% -50%}#scope::after{height:76vh;width:1.5px;translate:-50% -50%}
@@ -70,35 +150,9 @@ body:not(.match) #credits{display:none}
 #mates :is(th,td){padding:1px 14px 1px 0;text-align:left;font-weight:500}#mates td:last-child{text-align:right;padding:0}
 .shopping #tip{display:none}
 .touch #goods kbd{display:none}.touch #goods small{grid-column:1/-1}.touch #goods button{grid-template-columns:1fr auto;min-height:56px;padding:6px 12px}
-#map{position:absolute;left:16px;top:16px;width:clamp(120px,15vw,190px);background:#14282ec7;padding:6px}
-#top{position:absolute;left:50%;top:16px;translate:-50%;display:grid;grid-template-columns:auto 70px 116px 70px auto;align-items:stretch;text-align:center;line-height:1.1;background:#14282ec7}
-#top>div{padding:7px 6px}
-#top b{display:block;font-size:30px;font-weight:600}
-#top small{display:block;font-size:13px;white-space:nowrap}
-#top>:nth-child(2){box-shadow:inset 0 -4px #1fa3a5}#top>:nth-child(4){box-shadow:inset 0 -4px var(--hot)}
-#top .crew{display:flex;gap:3px;padding:4px;background:#14282e80}#top .crew:first-child{flex-direction:row-reverse}
-.crew img{width:38px;height:38px;object-fit:cover;background:#1fa3a540;border-bottom:3px solid #1fa3a5}.crew.them img{background:#ff623840;border-color:var(--hot)}.crew img.down{filter:grayscale(1) brightness(.45);border-color:#f7efe033}
-#clock.hot{color:#ff9b7d}
-#top #clock.hot{font-size:24px;line-height:30px}
-#life{position:absolute;left:50%;bottom:16px;translate:calc(-100% - 160px);min-width:170px;background:linear-gradient(90deg,#14282e00,#14282ec7 30%);padding:8px 14px;line-height:1;text-align:right;font-size:13px}
-#life b{font-size:44px;font-weight:600}
-#armour{font-size:22px;color:#8fe3df;margin-left:6px}
-#hpbar,#shbar{height:5px;margin-top:5px;background:#f7efe026}#shbar{height:3px;margin-top:3px}
-#hpbar i,#shbar i{display:block;height:100%;width:100%;margin-left:auto;background:var(--bone);transform-origin:right;transition:transform .15s}#shbar i{background:#8fe3df}
-#life.low b{color:#ff9b7d}#life.low #hpbar i{background:#ff6238}
-#credits{margin-top:4px;font-size:15px;color:#ffc4b2}
-#skills{position:absolute;left:50%;bottom:16px;translate:-50%;display:flex;gap:6px}
 .touch #skills{display:none}
-#skills div{width:92px;background:#14282ec7;padding:7px 8px 8px;text-align:center;line-height:1.15;opacity:.55}
 svg{fill:none;stroke:currentColor;stroke-width:2;stroke-linejoin:round;stroke-linecap:round}
-#skills div{position:relative}#skills b{position:absolute;left:8px;top:7px;font-size:16px;font-weight:600}
-#skills svg{display:block;width:30px;height:30px;margin:2px auto 3px}
-#pad svg{display:block;width:24px;height:24px;margin:0 auto 1px}
 #kit svg{width:20px;height:20px;vertical-align:-5px;margin-right:7px}
-#skills span{display:block;font-size:14px;white-space:nowrap}
-#skills small{display:block;font-size:13px;opacity:.85;font-variant-numeric:tabular-nums}
-#skills .can{opacity:1;box-shadow:inset 0 4px var(--hot)}
-#skills .armed{background:var(--bone);color:var(--ink);text-shadow:none}
 #blind{position:absolute;inset:0;background:#fffaf0;opacity:0}
 #daze{position:absolute;inset:0;opacity:0;transition:opacity .2s}
 .stun #daze{opacity:1;box-shadow:inset 0 0 160px 30px #8d6cf0b0}
@@ -116,11 +170,6 @@ svg{fill:none;stroke:currentColor;stroke-width:2;stroke-linejoin:round;stroke-li
 #bar{position:absolute;left:50%;top:calc(72% + 46px);translate:-50%;width:240px;height:8px;background:#14282ec7;visibility:hidden}
 #bar.on{visibility:visible}
 #fill{height:100%;background:var(--hot);transform-origin:left}
-#feed{position:absolute;right:16px;top:58px;display:grid;justify-items:end;gap:4px;font-size:15px}
-#feed div{display:flex;align-items:center;gap:7px;background:#14282ec7;padding:0 10px 0 0;height:34px;border-right:4px solid #1fa3a5}#feed div.theirs-kill{border-color:var(--hot)}
-#feed div.mine{background:#3d2a20d9;box-shadow:inset 0 0 0 2px #ffcf6a}
-#feed img{width:34px;height:34px;object-fit:cover}#feed img+b{margin-right:2px}#feed .by{background:#1fa3a540}.theirs-kill .by{background:#ff623840}#feed .gun{font-size:12px;letter-spacing:.06em;text-transform:uppercase;opacity:.8}
-#feed svg{width:15px;height:15px;color:#ffcf6a}
 .ours{color:#6fe0dc}.theirs{color:#ffab93}
 #banner{position:absolute;left:0;right:0;top:21%;text-align:center;opacity:0;padding:10px;background:linear-gradient(90deg,#14282e00,#14282ed9 35% 65%,#14282e00)}
 #b-title{font-size:44px;font-weight:600;line-height:1.05}
@@ -138,11 +187,6 @@ svg{fill:none;stroke:currentColor;stroke-width:2;stroke-linejoin:round;stroke-li
 #scores tbody+tbody tr:first-child>*{border-top:2px solid #f7efe055}
 #scores .down{opacity:.5}
 #fps:empty{display:none}
-#arms{position:absolute;left:50%;bottom:16px;translate:160px;min-width:170px;text-align:left;line-height:1;background:linear-gradient(270deg,#14282e00,#14282ec7 30%)}
-#gun{font-size:16px}
-#ammo{font-weight:600;font-size:56px}
-#mag{font-size:20px;opacity:.85}
-#note{position:absolute;left:0;bottom:calc(100% + 6px);padding:6px 14px;background:#14282ec7;font-size:15px;color:#ffc4b2}
 #note:empty{display:none}
 #menu{position:fixed;inset:0;display:flex;align-items:center;overflow:auto;background:linear-gradient(90deg,#14282ef5 0,#14282ee0 min(400px,48%),#14282e00 min(760px,74%))}
 .playing #menu{display:none}
@@ -186,19 +230,6 @@ fieldset label:has(:focus-visible){outline:2px solid var(--bone);outline-offset:
 .touch #keys{display:none}.touch #hint{display:block}
 #pad{display:none}
 .playing.touch #pad{display:block}
-#pad button{position:fixed;border-radius:50%;width:58px;height:58px;padding:0;border:2px solid #fff9;background:#14282e59;font-size:13px;font-weight:600;touch-action:none}
-#pad button:active,#pad button.on{background:#fffd;color:var(--ink)}
-#pad #t-fire{right:96px;bottom:92px;width:84px;height:84px;font-size:17px;background:#ff623899;border-color:#fff}
-#t-jump{right:24px;bottom:150px}#t-crouch{right:24px;bottom:78px}#t-reload{right:196px;bottom:84px}#t-swap{right:186px;bottom:158px}
-#pad :is(#t-q,#t-e,#t-x){width:64px;height:64px;opacity:.45;font-size:11px;line-height:1}#pad :is(#t-q,#t-e,#t-x).can{opacity:1;background:#14282eb0;border-color:var(--hot)}#pad :is(#t-q,#t-e,#t-x).armed{background:var(--bone);color:var(--ink)}
-#t-q{right:272px;bottom:22px}#t-e{right:264px;bottom:94px}#t-x{right:250px;bottom:166px}
-#pad #t-use{display:none;right:104px;bottom:190px;width:66px;height:66px;background:var(--bone);color:var(--ink)}.match #pad #t-use.can,#pad :is(#t-scope,#t-shop).can{display:block}
-#pad :is(#t-scope,#t-shop){display:none}#t-scope{right:24px;bottom:222px}#pad #t-shop{right:72px;top:12px;width:48px;height:48px;background:var(--bone);color:var(--ink)}
-#pad #t-pause{right:12px;top:12px;width:48px;height:48px}
-.touch #fps{right:132px}.touch #feed{right:16px;top:68px}.touch #life{left:16px;bottom:10px;translate:0;min-width:0;text-align:left;background:#14282ec7}.touch #kill{bottom:auto;top:56%}.touch #top .crew{display:none}.touch #life b{font-size:28px}.touch #tip{top:60%;left:auto;right:340px;translate:0}.touch #bar{top:calc(60% + 42px);left:auto;right:340px;translate:0}.touch #arms{right:346px;left:auto;translate:0;bottom:10px;text-align:center;background:#14282ec7}.touch #note{left:auto;right:0}.touch #ammo{font-size:32px}.touch #note{right:50%;translate:50%}
-#stick{position:fixed;left:96px;top:calc(100% - 110px);width:112px;height:112px;margin:-56px;border-radius:50%;border:2px solid #fff7;opacity:.6;pointer-events:none}
-#stick.on{opacity:1}
-#knob{position:absolute;inset:32px;border-radius:50%;background:#fffb}
 #turn{display:none}
 @media (orientation:portrait){.playing.touch #turn{display:grid;place-content:center;text-align:center;position:fixed;inset:0 0 auto;padding:10px;background:var(--ink)}}
 @media (max-height:560px){#menu{align-items:flex-start}#panel>p{margin-bottom:10px}}
@@ -210,18 +241,19 @@ fieldset label:has(:focus-visible){outline:2px solid var(--bone);outline-offset:
   <div id="scope"></div>
   <div id="pad">
     <div id="stick"><div id="knob"></div></div>
-    <button id="t-fire" data-act="fire">Fire</button>
-    <button id="t-jump" data-act="jump">Jump</button>
-    <button id="t-crouch" data-act="crouch">Crouch</button>
-    <button id="t-reload" data-act="reload">Reload</button>
-    <button id="t-swap" data-act="swap">Swap</button>
+    <button id="t-fire" data-act="fire" aria-label="Fire"></button>
+    <button id="t-fire2" data-act="fire" aria-label="Fire"></button>
+    <button id="t-jump" data-act="jump" aria-label="Jump"></button>
+    <button id="t-crouch" data-act="crouch" aria-label="Crouch"></button>
+    <button id="t-reload" data-act="reload" aria-label="Reload"></button>
+    <button id="t-swap" data-act="swap" aria-label="Swap"></button>
     <button id="t-q" data-act="skill1"><i></i><span></span></button>
     <button id="t-e" data-act="skill2"><i></i><span></span></button>
     <button id="t-x" data-act="skill3"><i></i><span></span></button>
-    <button id="t-use" data-act="use">Use</button>
-    <button id="t-scope" data-act="scope">Scope</button>
-    <button id="t-shop" data-act="shop">Buy</button>
-    <button id="t-pause" data-act="pause" aria-label="Pause">II</button>
+    <button id="t-use" data-act="use" aria-label="Use"></button>
+    <button id="t-scope" data-act="scope" aria-label="Scope"></button>
+    <button id="t-shop" data-act="shop" aria-label="Buy"></button>
+    <button id="t-pause" data-act="pause" aria-label="Pause"></button>
   </div>
 </div>
 <div id="hud">
@@ -229,13 +261,13 @@ fieldset label:has(:focus-visible){outline:2px solid var(--bone);outline-offset:
   <div id="cross"><i></i><i></i><i></i><i></i></div><div id="marker"></div><div id="kill"><svg viewBox="-50 -50 100 100"></svg><span></span></div>
   <dl id="stats"><div><dt>Kills</dt><dd id="s-kills">0</dd></div><div><dt>Accuracy</dt><dd id="s-acc">–</dd></div><div><dt>Headshots</dt><dd id="s-head">–</dd></div></dl>
   <div id="hurt"></div>
-  <canvas id="map"></canvas>
-  <div id="top"><div class="crew" id="crew-us"></div><div><b id="us">0</b><small id="us-left"></small></div><div><b id="clock"></b><small id="side"></small></div><div><b id="them">0</b><small id="them-left"></small></div><div class="crew them" id="crew-them"></div></div>
+  <div id="mapbox"><div id="zone"></div><canvas id="map"></canvas></div>
+  <div id="top"><div class="crew" id="crew-us"></div><div class="score"><b id="us">0</b><small id="us-left"></small></div><div class="mid"><b id="clock"></b><small id="side"></small></div><div class="score them"><b id="them">0</b><small id="them-left"></small></div><div class="crew them" id="crew-them"></div></div>
   <div id="fps"></div><div id="feed"></div>
   <div id="banner"><div id="b-title"></div><div id="b-line"></div></div>
   <div id="tip"></div><div id="bar"><div id="fill"></div></div>
-  <div id="life"><div><span id="armour"></span> <b id="hp"></b></div><div id="hpbar"><i></i></div><div id="shbar"><i></i></div><div id="credits"></div></div><div id="scores"></div>
-  <div id="skills"><div id="k-q"><b>Q</b><i></i><span></span><small></small></div><div id="k-e"><b>E</b><i></i><span></span><small></small></div><div id="k-x"><b>X</b><i></i><span></span><small></small></div></div>
+  <div id="life"><div class="sh"><svg viewBox="0 0 24 24"><path d="M12 2l8 3v6c0 5-3.500 9-8 11-4.500-2-8-6-8-11V5z"/></svg><span id="armour"></span></div><b id="hp"></b><div id="hpbar"><i></i></div><div id="shbar"><i></i></div></div><div id="cash"><span id="credits"></span></div><div id="inv"></div><div id="scores"></div>
+  <div id="skills"><div id="k-q"><b>Q</b><i></i><em></em><span></span><small></small></div><div id="k-x"><b>X</b><i></i><em></em><span></span><small></small></div><div id="k-e"><b>E</b><i></i><em></em><span></span><small></small></div></div>
   <div id="arms"><div id="note"></div><div id="gun"></div><span id="ammo"></span> <span id="mag"></span><div id="other"></div></div>
 </div>
 <section id="shop" aria-label="Shop">
@@ -265,9 +297,9 @@ fieldset label:has(:focus-visible){outline:2px solid var(--bone);outline-offset:
     <div><dt>Crouch</dt><dd>C</dd></div><div><dt>Weapons</dt><dd>1, 2, wheel</dd></div>
     <div><dt>Skills</dt><dd>Q, E, X</dd></div><div><dt>Buy</dt><dd>B</dd></div><div><dt>Scope</dt><dd>Right click</dd></div>
     <div><dt>Jump</dt><dd>Space</dd></div><div><dt>Menu</dt><dd>Esc</dd></div>
-    <div><dt>Plant, defuse</dt><dd>Hold F</dd></div><div><dt>Drop gun</dt><dd>G</dd></div><div><dt>Scores</dt><dd>Tab</dd></div>
+    <div><dt>Plant, defuse</dt><dd>Hold F</dd></div><div><dt>Drop gun</dt><dd>G</dd></div><div><dt>Scores</dt><dd>Tab</dd></div><div><dt>Inspect gun</dt><dd>Y</dd></div>
   </dl>
-  <p id="hint">Left thumb moves, right thumb aims. Tap a skill, then Fire to throw it. You can keep aiming while holding Fire.</p>
+  <p id="hint">Left thumb moves, right thumb aims. Both bullet buttons fire. Tap a skill, then Fire to throw it. You can keep aiming while holding Fire.</p>
 </div></main>
 <script type="module">/*GAME*/</script>
 </body>

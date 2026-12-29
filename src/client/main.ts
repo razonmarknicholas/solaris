@@ -31,7 +31,8 @@ import { Body, useCoarseBodies } from './body.ts';
 import { Effects } from './effects.ts';
 import { Fighters, Flare, GroundGuns } from './fighters.ts';
 import type { Pose } from './fighters.ts';
-import { icon } from './icons.ts';
+import { gunIcon, icon, padIcon } from './icons.ts';
+import { callout } from './callouts.ts';
 import { Input } from './input.ts';
 import { SUN, buildArena, buildSky, useSmallTextures } from './mapmesh.ts';
 import { Shadows } from './shadows.ts';
@@ -65,6 +66,10 @@ const renderer = new THREE.WebGLRenderer({ canvas: $<HTMLCanvasElement>('view'),
 renderer.autoClear = false;
 renderer.toneMapping = THREE.NeutralToneMapping;
 const scene = new THREE.Scene(), camera = new THREE.PerspectiveCamera(FOV, 1, 0.05, 120);
+for (const b of document.querySelectorAll<HTMLElement>('#pad button[data-act]')) {
+  const act = b.dataset.act!;
+  if (!/^skill/.test(act)) b.innerHTML = padIcon(act === 'shop' ? 'shop' : act) + (act === 'use' || act === 'shop' ? `<span>${act === 'use' ? 'Use' : 'Buy'}</span>` : '');
+}
 const effects = new Effects(), gun = new ViewModel(), sound = new Sound(), input = new Input(stage), flare = new Flare(), ground = new GroundGuns(), fx = new SkillFx(), minimap = new Minimap($<HTMLCanvasElement>('map'));
 const shadows = new Shadows();
 const sunLight = new THREE.DirectionalLight('#ffd9b0', 2.2);
@@ -228,6 +233,7 @@ SHOP.forEach((item, i) => {
   goods.append(b);
 });
 input.onShop = (open) => { shopOpen = open; shopDrawn = ''; shop.classList.toggle('on', open); document.body.classList.toggle('shopping', open); };
+input.onInspect = () => gun.inspect();
 $('shop-close').onclick = () => input.shop(false);
 $('give').onclick = () => input.throwGun();
 
@@ -367,6 +373,9 @@ function hud(dt: number): void {
     const k = 'qex'[slot - 1], can = ready(world, me, slot), s = skillOf(me, slot);
     const state = slot === 3 ? (me.ult >= ULT_COST ? 'Ready' : `${me.ult} of ${ULT_COST}`) : me.charges[slot - 1] ? 'Ready' : slot === 2 ? 'Buy' : 'Used';
     text(`k-${k}`, s.name, '#k-' + k + ' span'); text(`k-${k}-s`, state, '#k-' + k + ' small');
+    const full = slot === 3 ? ULT_COST : 1, have = slot === 3 ? me.ult : me.charges[slot - 1];
+    const pips = `${full}/${have}`;
+    if (shown.get(`p-${k}`) !== pips) { shown.set(`p-${k}`, pips); document.querySelector(`#k-${k} em`)!.innerHTML = Array.from({ length: full }, (_, i) => `<i class="${i < have ? 'on' : ''}"></i>`).join(''); }
     text(`t-${k}`, slot === 3 && me.ult < ULT_COST ? `${me.ult} of ${ULT_COST}` : s.name, `#t-${k} span`);
     if (shown.get(`i-${k}`) !== s.kind) { shown.set(`i-${k}`, s.kind); for (const id of ['k', 't']) document.querySelector(`#${id}-${k} i`)!.innerHTML = icon(s.kind); }
     for (const id of [`k-${k}`, `t-${k}`]) { toggle(id, 'can', can); toggle(id, 'armed', input.armed === slot); }
@@ -396,7 +405,14 @@ function hud(dt: number): void {
     shown.set('crew', crew);
     for (const [id, team] of [['crew-us', me.team], ['crew-them', 1 - me.team]] as const) $(id).replaceChildren(...world.players.filter((p) => p.team === team).map((p) => face(p, p.alive ? '' : 'down')));
   }
-  text('credits', `${money(me.credits)} credits`);
+  text('credits', money(me.credits));
+  const inv = `${me.guns.join(',')}:${me.slot}:${m.flare.carrier === me.id}`;
+  if (shown.get('inv') !== inv) {
+    shown.set('inv', inv);
+    $('inv').innerHTML = me.guns.map((g, i) => (g < 0 ? '' : `<div class="${i === me.slot ? 'on' : ''}">${gunIcon(g)}<kbd>${i + 1}</kbd></div>`)).join('') + (m.flare.carrier === me.id ? '<div class="on"><svg viewBox="0 0 24 24" style="width:24px;color:#ff8b68"><path d="M12 2l3 7h7l-5.500 4.500 2 7.500L12 16.500 5.500 21l2-7.500L2 9h7z" fill="currentColor" stroke="none"/></svg><kbd>F</kbd></div>' : '');
+  }
+  const o = world.players[watching];
+  text('zone', callout(world.map.name, o.x, o.z));
   text('us', String(m.score[me.team])); text('them', String(m.score[1 - me.team]));
   const left = Math.max(0, Math.ceil(m.timeLeft));
   // The exact fuse is not shown: you hear it.
@@ -507,7 +523,7 @@ function handle(e: Heard, predicted = false): void {
       return;
     case 'cast': {
       const p = world.players[e.by];
-      if (e.by === ME) { sound.skill(e.kind); gun.cast(); } else heard(e.ox ?? p.x, e.oz ?? p.z, () => sound.skill(e.kind));
+      if (e.by === ME) { sound.skill(e.kind); const s = AGENTS[p.agent].skills.find((k) => k.kind === e.kind); if (s) gun.cast(s); } else heard(e.ox ?? p.x, e.oz ?? p.z, () => sound.skill(e.kind));
       if (e.kind === 'eclipse' && p.team !== me.team) announce('Eclipse', 'You can only see a few metres', 'bad');
       return;
     }
@@ -682,7 +698,7 @@ function frame(now: number): void {
   arena.fences.visible = world.match?.phase === 'prep' && !menu;
   if (playing) {
     effects.update(dt);
-    gun.update(me, input.yaw - lastYaw, input.pitch - lastPitch, dt);
+    gun.update(me, input.yaw - lastYaw, input.pitch - lastPitch, dt, input.armed ? skillOf(me, input.armed) : null);
     streakLeft -= dt;
   }
   lastYaw = input.yaw; lastPitch = input.pitch;

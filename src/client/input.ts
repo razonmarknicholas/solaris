@@ -19,6 +19,7 @@ export class Input {
   zoom = 1;
   onPause: () => void = () => {};
   onShop: (open: boolean) => void = () => {};
+  onInspect: () => void = () => {};
   onTouchMode: () => void = () => {};
   /** A skill key was pressed. The game decides whether it fires at once or is armed first. */
   onSkill: (slot: number) => void = () => {};
@@ -45,6 +46,7 @@ export class Input {
     addEventListener('keydown', (e) => {
       if (!this.active) return;
       if (e.code === 'Escape') { if (this.shopping) this.shop(false); else this.onPause(); return; }
+      if (e.code === 'KeyY' && !this.shopping) { if (!e.repeat) this.onInspect(); return; }
       if (e.code === 'KeyB') { e.preventDefault(); if (!e.repeat) this.shop(!this.shopping); return; }
       const digit = /^Digit([1-9])$/.exec(e.code);
       if (this.shopping && digit) { if (!e.repeat) this.want = Number(digit[1]) - 1; return; }
